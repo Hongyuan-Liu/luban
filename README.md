@@ -33,10 +33,10 @@ flowchart TD
 
 ### 2.1 环境准备
 
-仓库内置 `.venv`（Python 3.13），已安装全部运行时与测试依赖（见 [`pyproject.toml`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/pyproject.toml)）。
+仓库内置 `.venv`（Python 3.13），已安装全部运行时与测试依赖（见 [`pyproject.toml`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/pyproject.toml)）。在本仓库离线 `.venv` 中直接通过 `.venv/bin/python -m deepagents_hermes` 调用 CLI；若需使用 `dhermes` 命令行入口，可先执行可编辑安装：`pip install --no-build-isolation --no-deps -e .`。
 
 ```bash
-# 查看 CLI 帮助（或直接使用 .venv/bin/dhermes）
+# 查看 CLI 帮助（安装可编辑包后可直接使用 dhermes --help）
 .venv/bin/python -m deepagents_hermes --help
 ```
 
@@ -67,42 +67,42 @@ Behavioral config（行为配置）存放在 `$DEEPAGENTS_HERMES_HOME/config.yam
 
 ```bash
 # 1. 初始化默认 Profile 目录结构与 config.yaml
-.venv/bin/dhermes config init
+.venv/bin/python -m deepagents_hermes config init
 
 # 2. 在 ~/.deepagents-hermes/.env 中填入你的模型密钥（示例）
 #    OPENAI_API_KEY=sk-...
 #    ANTHROPIC_API_KEY=sk-ant-...
 
 # 3. 检查或修改配置（支持点路径，自动拦截敏感字段）
-.venv/bin/dhermes config set model.primary "openai:gpt-4o"
-.venv/bin/dhermes config show
+.venv/bin/python -m deepagents_hermes config set model.primary "openai:gpt-4o"
+.venv/bin/python -m deepagents_hermes config show
 
 # 4. 启动交互式 REPL（支持流式输出、/help、/<skill>、/undo、/compress、HITL [y/s/a/n/e] 审批）
-.venv/bin/dhermes chat --workspace /path/to/your/project
+.venv/bin/python -m deepagents_hermes chat --workspace /path/to/your/project
 
 # 5. 或执行单次无交互任务
-.venv/bin/dhermes run "总结当前仓库目录结构" --workspace .
+.venv/bin/python -m deepagents_hermes run "总结当前仓库目录结构" --workspace .
 ```
 
 ### 2.4 工具、技能、会话检索、Cron 与 Gateway 命令速览
 
 ```bash
 # 查看 Toolset 与 check_fn 启用状态 / 技能列表 / FTS5 归档会话
-.venv/bin/dhermes tools list
-.venv/bin/dhermes skills list
-.venv/bin/dhermes sessions list
-.venv/bin/dhermes sessions search "pytest"
+.venv/bin/python -m deepagents_hermes tools list
+.venv/bin/python -m deepagents_hermes skills list
+.venv/bin/python -m deepagents_hermes sessions list
+.venv/bin/python -m deepagents_hermes sessions search "pytest"
 
 # Profile 隔离管理（支持 --clone 复制配置与技能，互不隐式继承）
-.venv/bin/dhermes profile create research --clone default
-.venv/bin/dhermes --profile research config show
+.venv/bin/python -m deepagents_hermes profile create research --clone default
+.venv/bin/python -m deepagents_hermes --profile research config show
 
 # Cron 定时任务管理与手动单次触发
-.venv/bin/dhermes cron add --name daily-digest --schedule "0 9 * * *" --prompt "整理今日待办"
-.venv/bin/dhermes cron tick --workspace .
+.venv/bin/python -m deepagents_hermes cron add --name daily-digest --schedule "0 9 * * *" --prompt "整理今日待办"
+.venv/bin/python -m deepagents_hermes cron tick --workspace .
 
 # 启动轻量 Gateway（FastAPI HTTP + SSE + Webhook + 可选内嵌 Cron + 可选 Telegram）
-.venv/bin/dhermes gateway start --host 127.0.0.1 --port 8765 --workspace .
+.venv/bin/python -m deepagents_hermes gateway start --host 127.0.0.1 --port 8765 --workspace .
 ```
 
 ---
@@ -114,7 +114,7 @@ src/deepagents_hermes/
 ├── __init__.py / __main__.py        # 包入口，支持 python -m deepagents_hermes
 ├── config/                          # 基础层：Profile 路径解析、Pydantic 配置、密钥脱敏日志
 │   ├── paths.py                     # HermesPaths、resolve_paths()、create_profile()
-│   ├── schema.py                    # HermesConfig 及 9 个子配置模型
+│   ├── schema.py                    # HermesConfig 及 10 个子配置模型
 │   ├── loader.py                    # load_config() / save_config()、.env 加载、redact_secrets()
 │   └── logging.py                   # setup_logging()、SecretRedactingFormatter
 ├── security/                        # 领域层：威胁扫描、危险命令正则、HITL 策略适配器
