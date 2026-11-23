@@ -8,7 +8,11 @@ from deepagents_hermes.config.loader import (
     save_config,
     set_config_value,
 )
-from deepagents_hermes.config.logging import SecretRedactingFilter, setup_logging
+from deepagents_hermes.config.logging import (
+    SecretRedactingFilter,
+    SecretRedactingFormatter,
+    setup_logging,
+)
 from deepagents_hermes.config.paths import (
     DEFAULT_HOME_DIR,
     ENV_HOME_VAR,
@@ -48,6 +52,7 @@ __all__ = [
     "MemoryConfig",
     "ModelConfig",
     "SecretRedactingFilter",
+    "SecretRedactingFormatter",
     "SecurityConfig",
     "SkillsConfig",
     "ToolsetsConfig",

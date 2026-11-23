@@ -145,6 +145,32 @@ def test_logging_creates_profile_log_files_and_redacts(tmp_path: Path) -> None:
     assert logging.getLogger("deepagents_hermes").level == logging.INFO
 
 
+def test_logging_redacts_secrets_in_exception_tracebacks_across_all_handlers(
+    tmp_path: Path,
+) -> None:
+    paths = resolve_paths(base_dir=tmp_path)
+    paths.ensure_dirs()
+    paths.env_file.write_text("API_SECRET=env-exception-secret-42\n", encoding="utf-8")
+
+    logger = setup_logging(paths, include_gateway=True)
+    try:
+        raise RuntimeError(
+            "upstream failure with sk-1234567890abcdef1234567890 and env-exception-secret-42"
+        )
+    except RuntimeError:
+        logger.exception("request failed")
+
+    for handler in logger.handlers:
+        handler.flush()
+
+    for filename in ("agent.log", "errors.log", "gateway.log"):
+        content = (paths.logs_dir / filename).read_text(encoding="utf-8")
+        assert "RuntimeError:" in content
+        assert "1234567890abcdef" not in content
+        assert "env-exception-secret-42" not in content
+        assert "[REDACTED]" in content
+
+
 def test_scripted_fake_chat_model_records_calls_and_bound_tools() -> None:
     from tests.conftest import ScriptedFakeChatModel
 

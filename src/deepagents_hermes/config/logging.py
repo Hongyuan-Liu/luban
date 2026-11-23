@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from deepagents_hermes.config.loader import load_env_secrets, redact_secrets
 from deepagents_hermes.config.paths import HermesPaths
@@ -27,6 +28,32 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
+class SecretRedactingFormatter(logging.Formatter):
+    """Formatter that redacts secrets across message, exception tracebacks, and stack info."""
+
+    def __init__(
+        self,
+        fmt: str | None = None,
+        datefmt: str | None = None,
+        *,
+        extra_secrets: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(fmt=fmt, datefmt=datefmt)
+        self.extra_secrets = extra_secrets
+
+    def formatException(self, ei: Any) -> str:
+        """Redact secrets from formatted exception tracebacks before caching on the record."""
+        return redact_secrets(super().formatException(ei), self.extra_secrets)
+
+    def formatStack(self, stack_info: str) -> str:
+        """Redact secrets from stack traces."""
+        return redact_secrets(super().formatStack(stack_info), self.extra_secrets)
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Redact secrets from the full rendered log record."""
+        return redact_secrets(super().format(record), self.extra_secrets)
+
+
 def setup_logging(
     paths: HermesPaths,
     *,
@@ -38,8 +65,10 @@ def setup_logging(
     numeric_level = getattr(logging, level.upper(), logging.INFO)
 
     secrets = tuple(v for v in load_env_secrets(paths).values() if len(v) >= 4)
-    redacting_filter = SecretRedactingFilter(extra_secrets=secrets)
-    formatter = logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    formatter = SecretRedactingFormatter(
+        "%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        extra_secrets=secrets,
+    )
 
     logger = logging.getLogger(LOGGER_NAME)
     for existing in list(logger.handlers):
@@ -53,7 +82,6 @@ def setup_logging(
         handler = logging.FileHandler(paths.logs_dir / filename, encoding="utf-8")
         handler.setLevel(handler_level)
         handler.setFormatter(formatter)
-        handler.addFilter(redacting_filter)
         logger.addHandler(handler)
 
     _add_file_handler("agent.log", numeric_level)
