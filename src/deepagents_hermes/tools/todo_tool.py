@@ -25,6 +25,13 @@ def _normalize_item(
     return {"id": item_id, "content": content, "status": status}, None
 
 
+def _next_available_id(existing_ids: set[str], start: int) -> str:
+    candidate = start
+    while str(candidate) in existing_ids:
+        candidate += 1
+    return str(candidate)
+
+
 def _counts(items: list[dict[str, str]]) -> dict[str, int]:
     summary = {status: 0 for status in sorted(_VALID_STATUSES)}
     for item in items:
@@ -98,7 +105,7 @@ def create_todo_tool() -> BaseTool:
                             },
                             ensure_ascii=False,
                         )
-                    entry, err = _normalize_item(raw, str(idx))
+                    entry, err = _normalize_item(raw, _next_available_id(seen_ids, idx))
                     if err is not None or entry is None:
                         return json.dumps(
                             {"success": False, "action": action, "error": err},
@@ -119,11 +126,12 @@ def create_todo_tool() -> BaseTool:
                 return _response(action, message=f"Set {len(state)} todo item(s).")
 
             if action == "add":
+                existing_ids = {item["id"] for item in state}
                 to_add = list(items) if items is not None else []
                 if not to_add and content is not None:
                     to_add = [
                         {
-                            "id": id or str(len(state) + 1),
+                            "id": id or _next_available_id(existing_ids, len(state) + 1),
                             "content": content,
                             "status": status or "pending",
                         }
@@ -137,9 +145,8 @@ def create_todo_tool() -> BaseTool:
                         },
                         ensure_ascii=False,
                     )
-                existing_ids = {item["id"] for item in state}
                 added: list[dict[str, str]] = []
-                for offset, raw in enumerate(to_add, start=1):
+                for raw in to_add:
                     if not isinstance(raw, dict):
                         return json.dumps(
                             {
@@ -149,7 +156,9 @@ def create_todo_tool() -> BaseTool:
                             },
                             ensure_ascii=False,
                         )
-                    entry, err = _normalize_item(raw, str(len(state) + offset))
+                    entry, err = _normalize_item(
+                        raw, _next_available_id(existing_ids, len(state) + 1)
+                    )
                     if err is not None or entry is None:
                         return json.dumps(
                             {"success": False, "action": action, "error": err},

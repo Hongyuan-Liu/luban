@@ -31,7 +31,7 @@ TOOLSETS: dict[str, str] = {
 
 _CONCRETE_TOOLSETS = frozenset({"core", "learning", "automation", "web", "mcp"})
 _WEBHOOK_SAFE_TOOLSETS = frozenset({"core", "web", "webhook_safe"})
-_WEBHOOK_BLOCKED_TOOLS = frozenset({"cronjob", "skill_manage", "memory"})
+_WEBHOOK_BLOCKED_TOOLS = frozenset({"cronjob", "skill_manage", "memory", "session_search"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +98,8 @@ class ToolsetRegistry:
         )
         active_toolsets = self.resolve_toolset_names(requested)
         webhook_restricted = "webhook_safe" in requested
+        if webhook_restricted:
+            active_toolsets &= _WEBHOOK_SAFE_TOOLSETS
 
         tools: list[BaseTool] = []
         seen_names: set[str] = set()
@@ -124,6 +126,8 @@ class ToolsetRegistry:
         """Return structured availability metadata for all registered tools."""
         active_toolsets = self.resolve_toolset_names(config.toolsets.enabled)
         webhook_restricted = "webhook_safe" in config.toolsets.enabled
+        if webhook_restricted:
+            active_toolsets &= _WEBHOOK_SAFE_TOOLSETS
         catalog: list[dict[str, Any]] = []
         for spec in self._specs.values():
             available = spec.check_fn is None or spec.check_fn(config)

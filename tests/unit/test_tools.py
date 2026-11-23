@@ -75,13 +75,15 @@ def test_toolset_registry_narrow_waist_and_check_fn(tmp_path: Path) -> None:
     assert "memory" not in webhook_names
     assert "todo" in webhook_names
 
-    # Combined webhook_safe still acts as a narrow-waist guard
+    # Combined webhook_safe still acts as a narrow-waist guard (no learning/automation leaks)
     combined_webhook = {
         t.name for t in registry.build_tools(ctx, enabled_toolsets=["learning", "webhook_safe"])
     }
     assert "cronjob" not in combined_webhook
     assert "skill_manage" not in combined_webhook
     assert "memory" not in combined_webhook
+    assert "session_search" not in combined_webhook
+    assert combined_webhook == {"todo", "web_fetch"}
 
     # check_fn gates cronjob when config.cron.enabled is False and memory when memory.enabled is False
     disabled_cfg = HermesConfig()
@@ -135,6 +137,16 @@ def test_memory_skill_search_and_todo_tools_invoke_cleanly(tmp_path: Path) -> No
             mem_tool.invoke({"action": "remove", "target": "user", "old_text": "concise English"})
         )
         assert rem["success"] is True and rem["entries"] == []
+
+        bad_mem_action = json.loads(mem_tool.invoke({"action": "bogus", "target": "user"}))
+        assert bad_mem_action["success"] is False
+        assert "unsupported" in bad_mem_action["error"].lower()
+
+        bad_mem_target = json.loads(
+            mem_tool.invoke({"action": "add", "target": "unknown", "content": "hi"})
+        )
+        assert bad_mem_target["success"] is False
+        assert "invalid memory target" in bad_mem_target["error"].lower()
 
         skill_tool = create_skill_manage_tool(ctx.skill_manager)
         s_out = json.loads(
@@ -201,6 +213,24 @@ def test_memory_skill_search_and_todo_tools_invoke_cleanly(tmp_path: Path) -> No
         assert u_out["items"][0]["status"] == "completed"
         c_out = json.loads(todo_tool.invoke({"action": "clear"}))
         assert c_out["items"] == []
+
+        # Non-sequential IDs must not collide when adding without explicit IDs
+        todo_tool.invoke({"action": "set", "items": [{"id": "2", "content": "Existing item #2"}]})
+        added_single = json.loads(todo_tool.invoke({"action": "add", "content": "Next item"}))
+        assert added_single["success"] is True
+        assert [item["id"] for item in added_single["items"]] == ["2", "3"]
+
+        added_batch = json.loads(
+            todo_tool.invoke(
+                {
+                    "action": "add",
+                    "items": [{"content": "Batch A"}, {"content": "Batch B"}],
+                }
+            )
+        )
+        assert added_batch["success"] is True
+        ids = [item["id"] for item in added_batch["items"]]
+        assert len(ids) == 4 and len(set(ids)) == 4
     finally:
         ctx.session_archive.close()
 

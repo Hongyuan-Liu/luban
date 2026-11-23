@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from langchain_core.tools import BaseTool, tool
 
@@ -31,7 +31,7 @@ def create_memory_tool(store: CuratedMemoryStore) -> BaseTool:
 
     @tool("memory")
     def memory_tool(
-        action: Literal["add", "replace", "remove"],
+        action: str,
         target: str = "memory",
         content: str = "",
         old_text: str = "",
