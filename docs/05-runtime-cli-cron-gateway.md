@@ -28,18 +28,18 @@ flowchart LR
 
 ### 2.1 共享斜杠命令（`runtime/commands.py`）
 
-CLI REPL 与 Gateway `SessionRouter` 复用同一套 [`dispatch_slash_command()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/runtime/commands.py#L189-L229)（`CommandRuntimeProtocol`）：
+CLI REPL 与 Gateway `SessionRouter` 复用同一套 [`dispatch_slash_command()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/runtime/commands.py#L189-L229)（`CommandRuntimeProtocol`），并在 CLI/Gateway 边界包裹异常保护（REPL 输出 `[error]`、Gateway 返回结构化错误回复而非崩溃或 HTTP 500）：
 - `/new`、`/reset`：关闭旧归档段（`end_reason="user_reset"`），轮换新 `thread_id`，触发下轮重新冻结上下文/记忆/技能索引；
-- `/model [spec]`：调用 `switch_model()` 重建 `HermesAgentBundle` 并**保留旧的会话/永久命令审批白名单**，同时保持 `thread_id` 不断裂；
-- `/personality [name]`：更新人格配置并提示用户执行 `/new` 生效以守住当前对话缓存；
+- `/model [spec]`：在 CLI 中调用 `switch_model()` 重建 `HermesAgentBundle` 并**保留旧的会话/永久命令审批白名单**，同时保持 `thread_id` 不断裂；在多会话共享的 Gateway 上显式禁用，防止跨聊天篡改全局运行时；
+- `/personality [name]`：在 CLI 中更新人格配置并提示用户执行 `/new` 生效以守住当前对话缓存；在共享 Gateway 上同样禁止跨聊天修改；
 - `/skills` 与 `/<skill-name> [prompt]`：列出技能或通过 `pinned_skills` 触发当轮技能注入（遇到 `/etc/hosts` 这类带斜杠的路径输入则正则不匹配，`handled=False` 透传给模型）；
 - `/compress`、`/compact`、`/usage`、`/undo`、`/retry`、`/stop`、`/help`。
 
 ### 2.2 `/undo` 与 `/retry` 的 LangGraph 状态回退深水区
 
-在命令式框架（Hermes 原版）中，撤回一轮只需 `messages.pop()`；而在基于 `DeltaChannel` 和私有状态通道的 LangGraph 中，实现 [`undo_last_turn_on_graph()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/runtime/_state_ops.py#L275-L344) 必须攻克四个细节：
+在命令式框架（Hermes 原版）中，撤回一轮只需 `messages.pop()`；而在基于 `DeltaChannel` 和私有状态通道的 LangGraph 中，实现 [`undo_last_turn_on_graph()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/runtime/_state_ops.py#L274-L342) 必须攻克四个细节：
 
-1. **跳过合成用户消息**：使用 `_is_user_human_message()` 排除 `lc_source in {"pinned_skill", "learning_nudge", "summarization"}` 的框架合成 `HumanMessage`，精确定位最后一条真正用户输入 `target_msg`。
+1. **跳过合成用户消息**：使用 `_is_user_human_message()` 检查 `not msg.additional_kwargs.get("lc_source")`，统一排除框架及中间件注入的合成 `HumanMessage`（如 `pinned_skill`、`learning_nudge`、`summarization`、`read_file_media` 等），精确定位最后一条真正用户输入 `target_msg`。
 2. **遍历 `aget_state_history()` 找前置快照**：找到不包含 `target_msg` 的最近历史 Snapshot 作为恢复目标 `prior_values`。
 3. **重置 `DeltaChannel`、`Overwrite` 与私有渠道**：
    - `messages` 必须传入 `[RemoveMessage(id=REMOVE_ALL_MESSAGES), *prior_messages]`，才能彻底清空并重建 `DeepAgentState` 的 `DeltaChannel`；
@@ -90,6 +90,6 @@ flowchart TD
 
 1. **路由持久化与每聊天串行化**：`(platform, chat_id)` 映射原子写入 `state/gateway_routes.json`；同一聊天通过 `_chat_locks[(platform, chat_id)]` 串行排队防止图状态竞态，而不同聊天完全并发执行。
 2. **无锁 `/stop` 取消与锁释放安全**：若 `/stop` 也去抢 `chat_lock`，它就会一直卡在正在死循环或长思考的轮次后面永远取消不了！因此 `SessionRouter.dispatch()` 对 `/stop` **完全绕过 `chat_lock`**，直接调用 `cancel_active()` 向 `_active_tasks[chat_key]` 发起 `.cancel()` 并标记 `_stop_requested`；原持锁任务通过 `try/except asyncio.CancelledError/finally` 退出 `async with chat_lock:` 并安全释放锁（验证见 [`test_session_router_per_chat_serialization_and_stop_releases_lock`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/tests/integration/test_gateway.py#L349-L480)）。
-3. **Webhook Fail-Closed 隔离**：[`build_gateway_runtimes()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/router.py#L53-L100) 成对构造常规 `runtime` 与受限 `webhook_runtime`（`enabled_toolsets=["webhook_safe"]`、`read_only_backend=True`、`cron_store=None`、`approval_mode_override="deny_dangerous"`）。若未配置 `webhook_runtime`，`SessionRouter` 直接抛出 `WebhookRuntimeNotConfiguredError`，HTTP 层返回 `503 Service Unavailable`，绝不降级回退到高权限主运行时（验证见 [`test_gateway_webhook_fails_closed_without_webhook_runtime`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/tests/integration/test_gateway.py#L231-L253)）。
+3. **Webhook Fail-Closed 隔离**：[`build_gateway_runtimes()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/router.py#L57-L104) 成对构造常规 `runtime` 与受限 `webhook_runtime`（`enabled_toolsets=["webhook_safe"]`、`read_only_backend=True`、`cron_store=None`、`approval_mode_override="deny_dangerous"`，且不传入 MCP/`extra_tools`）。路由判定仅信任服务端 `IncomingMessage.is_webhook` 与 `platform="webhook"`，剥离/忽略 `/v1/chat` 请求体中客户端伪造的 `metadata["webhook"]`；若未配置 `webhook_runtime`，`SessionRouter` 直接抛出 `WebhookRuntimeNotConfiguredError`，HTTP 层返回 `503 Service Unavailable`，绝不降级回退到高权限主运行时（验证见 [`test_gateway_webhook_fails_closed_without_webhook_runtime`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/tests/integration/test_gateway.py#L231-L253)）。
 4. **HTTP 鉴权、SSE 与信号权交接**：`create_http_app()` 使用 `hmac.compare_digest` 做恒定时间 Bearer 鉴权；`/v1/chat` 支持 `stream=True` SSE 流式推送且在客户端断开时自动取消底层任务；`HttpWebhookAdapter.start()` 将 `server.capture_signals` 替换为 `contextlib.nullcontext`，把 `SIGINT`/`SIGTERM` 统一停机权交给 `GatewayHost.serve_forever()`。
 5. **如何扩展自定义 IM 适配器**：参照 [`TelegramAdapter`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/adapters/telegram_example.py)（基于 `httpx.AsyncClient` 实现 `ChannelAdapter` 协议，包含 `allowed_chat_ids` 白名单、4096 字符分片与 `/stop` 优先直达），任意新平台只需实现 `name`、`start(on_message)`、`stop()`、`send(outgoing)` 四个成员即可无缝接入 `GatewayHost` 与 `CronDeliverer`。

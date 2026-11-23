@@ -39,7 +39,7 @@ flowchart TB
 
 ### 2.2 `build_hermes_agent()` 产出的实际 14 层栈
 
-通过运行 [`build_hermes_agent`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/factory.py#L67-L217) 对标准配置（`approval_mode="prompt"`、`memory.enabled=True`）进行运行时自检，得到的精确 14 层栈如下：
+通过运行 [`build_hermes_agent`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/factory.py#L100-L256) 对标准配置（`approval_mode="prompt"`、`memory.enabled=True`）进行运行时自检，得到的精确 14 层栈如下：
 
 ```mermaid
 flowchart TD
@@ -47,7 +47,7 @@ flowchart TD
         M1["1. FilesystemMiddleware (name='FilesystemMiddleware')\n绑定 CompositeBackend 与 /memories/**, /skills/** 只读规则"]
         M2["2. SubAgentMiddleware (name='SubAgentMiddleware')\n托管 general-purpose + researcher + 可选 worker"]
         M3["3. _ParentNotifierMiddleware"]
-        M4["4. _DeepAgentsSummarizationMiddleware (name='SummarizationMiddleware')\n大输出 offload + 自动上下文摘要 (_summarization_event)"]
+        M4["4. SummarizationMiddleware (name='SummarizationMiddleware')\n由 _build_summarization_middleware 原地替换，接入 auto_compact_threshold"]
         M5["5. PatchToolCallsMiddleware\n修补断链/未闭合 tool_call"]
     end
 
@@ -91,7 +91,7 @@ def name(self) -> str:
     return "SkillsMiddleware"
 ```
 
-同时，[`build_hermes_agent()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/factory.py#L188-L208) 既把 `HermesSkillsMiddleware` 放入 `middleware=[...]`，又传入 `skills=skill_sources` 给 `create_deep_agent()`。如此一来：
+同时，[`build_hermes_agent()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/factory.py#L220-L247) 既把 `HermesSkillsMiddleware` 放入 `middleware=[...]`，又传入 `skills=skill_sources` 给 `create_deep_agent()`。如此一来：
 - `create_deep_agent()` 在第 10 层先构造默认 `SkillsMiddleware`；
 - `_apply_custom_middleware()` 检测到 `m.name == "SkillsMiddleware"` 命中已有名字，立即用 `HermesSkillsMiddleware` **原地替换**；
 - `HermesSkillsMiddleware` 还得以访问全部 `skill_sources` 并支持 `disabled_skills` 过滤与同会话 `pinned_skills` 后端探测。
@@ -158,9 +158,9 @@ sequenceDiagram
     Factory->>Backend: "mount_extra_skill_dirs(backend, permissions, extra_dirs)"
     Backend-->>Factory: "skill_sources = ['/builtin-skills/', ..., '/skills/']"
     Factory->>Factory: "unwrap_chat_model() -> (active_model, fallback_models)"
-    Factory->>Registry: "build_default_registry().build_tools(tool_ctx, enabled_toolsets)"
+    Factory->>Registry: "build_default_registry().build_tools(tool_ctx, enabled_toolsets, extra_tools)"
     Factory->>Factory: "build_general_purpose_subagent() + build_default_subagents()"
-    Factory->>Factory: "组装 Custom Middlewares (Context, Memory, Nudge, Archive, [Deny], [Fallback], HermesSkills)"
+    Factory->>Factory: "组装 Custom Middlewares (Summarization, Context, Memory, Nudge, Archive, [Deny], [Fallback], HermesSkills)"
     Factory->>SDK: "create_deep_agent(model, tools, middleware, subagents, skills, permissions, backend, interrupt_on, checkpointer)"
     SDK-->>Factory: "CompiledStateGraph"
     Factory-->>Caller: "HermesAgentBundle(graph, backend, memory_store, skill_manager, approval_policy, session_archive)"

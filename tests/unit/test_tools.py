@@ -62,54 +62,88 @@ def _make_tool_context(
 def test_toolset_registry_narrow_waist_and_check_fn(tmp_path: Path) -> None:
     cfg = HermesConfig()
     ctx = _make_tool_context(tmp_path, cfg)
-    registry = build_default_registry()
-
-    assert set(TOOLSETS) >= {"core", "learning", "automation", "web", "mcp", "webhook_safe", "full"}
-
-    default_names = {t.name for t in registry.build_tools(ctx, enabled_toolsets=["learning"])}
-    assert default_names == {"memory", "skill_manage", "session_search"}
-
-    webhook_names = {t.name for t in registry.build_tools(ctx, enabled_toolsets=["webhook_safe"])}
-    assert "cronjob" not in webhook_names
-    assert "skill_manage" not in webhook_names
-    assert "memory" not in webhook_names
-    assert "todo" in webhook_names
-
-    # Combined webhook_safe still acts as a narrow-waist guard (no learning/automation leaks)
-    combined_webhook = {
-        t.name for t in registry.build_tools(ctx, enabled_toolsets=["learning", "webhook_safe"])
-    }
-    assert "cronjob" not in combined_webhook
-    assert "skill_manage" not in combined_webhook
-    assert "memory" not in combined_webhook
-    assert "session_search" not in combined_webhook
-    assert combined_webhook == {"todo", "web_fetch"}
-
-    # check_fn gates cronjob when config.cron.enabled is False and memory when memory.enabled is False
     disabled_cfg = HermesConfig()
     disabled_cfg.cron.enabled = False
     disabled_cfg.memory.enabled = False
     disabled_ctx = _make_tool_context(tmp_path, disabled_cfg)
-    full_names = {t.name for t in registry.build_tools(disabled_ctx, enabled_toolsets=["full"])}
-    assert "cronjob" not in full_names
-    assert "memory" not in full_names
-    assert {"todo", "skill_manage", "session_search", "web_fetch"} <= full_names
+    try:
+        registry = build_default_registry()
 
-    catalog = {entry["name"]: entry for entry in registry.describe_catalog(disabled_cfg)}
-    assert catalog["cronjob"]["available"] is False
-    assert catalog["memory"]["available"] is False
-    assert catalog["todo"]["enabled"] is True
+        assert set(TOOLSETS) >= {
+            "core",
+            "learning",
+            "automation",
+            "web",
+            "mcp",
+            "webhook_safe",
+            "full",
+        }
 
-    @tool
-    def custom_extra(x: str) -> str:
-        """Custom extra tool."""
-        return x
+        default_names = {t.name for t in registry.build_tools(ctx, enabled_toolsets=["learning"])}
+        assert default_names == {"memory", "skill_manage", "session_search"}
 
-    with_extra = {
-        t.name
-        for t in registry.build_tools(ctx, enabled_toolsets=["core"], extra_tools=[custom_extra])
-    }
-    assert with_extra == {"todo", "custom_extra"}
+        webhook_names = {
+            t.name for t in registry.build_tools(ctx, enabled_toolsets=["webhook_safe"])
+        }
+        assert "cronjob" not in webhook_names
+        assert "skill_manage" not in webhook_names
+        assert "memory" not in webhook_names
+        assert "todo" in webhook_names
+
+        # Combined webhook_safe still acts as a narrow-waist guard (no learning/automation leaks)
+        combined_webhook = {
+            t.name for t in registry.build_tools(ctx, enabled_toolsets=["learning", "webhook_safe"])
+        }
+        assert "cronjob" not in combined_webhook
+        assert "skill_manage" not in combined_webhook
+        assert "memory" not in combined_webhook
+        assert "session_search" not in combined_webhook
+        assert combined_webhook == {"todo", "web_fetch"}
+
+        # check_fn gates cronjob when config.cron.enabled is False and memory when memory.enabled is False
+        full_names = {t.name for t in registry.build_tools(disabled_ctx, enabled_toolsets=["full"])}
+        assert "cronjob" not in full_names
+        assert "memory" not in full_names
+        assert {"todo", "skill_manage", "session_search", "web_fetch"} <= full_names
+
+        catalog = {entry["name"]: entry for entry in registry.describe_catalog(disabled_cfg)}
+        assert catalog["cronjob"]["available"] is False
+        assert catalog["memory"]["available"] is False
+        assert catalog["todo"]["enabled"] is True
+
+        @tool
+        def custom_extra(x: str) -> str:
+            """Custom extra tool."""
+            return x
+
+        with_extra = {
+            t.name
+            for t in registry.build_tools(
+                ctx, enabled_toolsets=["core"], extra_tools=[custom_extra]
+            )
+        }
+        assert with_extra == {"todo", "custom_extra"}
+
+        # webhook_safe must also block extra_tools (such as MCP tools)
+        webhook_with_extra = {
+            t.name
+            for t in registry.build_tools(
+                ctx, enabled_toolsets=["webhook_safe"], extra_tools=[custom_extra]
+            )
+        }
+        assert "custom_extra" not in webhook_with_extra
+        assert webhook_with_extra == {"todo", "web_fetch"}
+        combined_webhook_extra = {
+            t.name
+            for t in registry.build_tools(
+                ctx, enabled_toolsets=["full", "webhook_safe"], extra_tools=[custom_extra]
+            )
+        }
+        assert "custom_extra" not in combined_webhook_extra
+        assert combined_webhook_extra == {"todo", "web_fetch"}
+    finally:
+        ctx.session_archive.close()
+        disabled_ctx.session_archive.close()
 
 
 def test_memory_skill_search_and_todo_tools_invoke_cleanly(tmp_path: Path) -> None:
@@ -193,6 +227,15 @@ def test_memory_skill_search_and_todo_tools_invoke_cleanly(tmp_path: Path) -> No
         assert discover_out["mode"] == "discover"
         assert [h["session_id"] for h in discover_out["hits"]] == ["sess-old"]
 
+        # Dynamic RunnableConfig thread_id overrides static fallback
+        override_out = json.loads(
+            search_tool.invoke(
+                {"query": "nginx"},
+                config={"configurable": {"thread_id": "thread-old"}},
+            )
+        )
+        assert [h["session_id"] for h in override_out["hits"]] == ["sess-cur"]
+
         scroll_out = json.loads(
             search_tool.invoke({"session_id": "sess-old", "around_message_id": m1, "window": 2})
         )
@@ -200,6 +243,20 @@ def test_memory_skill_search_and_todo_tools_invoke_cleanly(tmp_path: Path) -> No
         assert len(scroll_out["messages"]) == 2
 
         todo_tool = create_todo_tool()
+        # Thread-scoped todo isolation
+        assert "config" not in (todo_tool.args_schema.model_fields if todo_tool.args_schema else {})
+        todo_tool.invoke(
+            {"action": "add", "content": "Thread A task"},
+            config={"configurable": {"thread_id": "thread-a"}},
+        )
+        todo_b_get = json.loads(
+            todo_tool.invoke({"action": "get"}, config={"configurable": {"thread_id": "thread-b"}})
+        )
+        assert todo_b_get["items"] == []
+        todo_a_get = json.loads(
+            todo_tool.invoke({"action": "get"}, config={"configurable": {"thread_id": "thread-a"}})
+        )
+        assert [i["content"] for i in todo_a_get["items"]] == ["Thread A task"]
         t_out = json.loads(
             todo_tool.invoke(
                 {
@@ -313,7 +370,7 @@ def test_web_fetch_rejects_private_loopback_urls(monkeypatch: pytest.MonkeyPatch
     assert ok_out["truncated"] is True
 
 
-def test_cron_tool_protocol_and_operations() -> None:
+def test_cron_tool_protocol_and_operations(tmp_path: Path) -> None:
     unconfigured = create_cron_tool(None)
     err_out = json.loads(unconfigured.invoke({"action": "list"}))
     assert err_out["success"] is False and "not configured" in err_out["error"].lower()
@@ -392,6 +449,32 @@ def test_cron_tool_protocol_and_operations() -> None:
 
     removed = json.loads(tool.invoke({"action": "remove", "job_id": "job-1"}))
     assert removed["success"] is True and removed["removed"] is True
+
+    # Registry passes config.cron.default_delivery_target to cron_tool
+    cfg_target = HermesConfig()
+    cfg_target.cron.default_delivery_target = "telegram:777"
+    target_ctx = _make_tool_context(tmp_path, cfg_target, cron_store=store)
+    try:
+        reg_tools = {
+            t.name: t
+            for t in build_default_registry().build_tools(
+                target_ctx, enabled_toolsets=["automation"]
+            )
+        }
+        cfg_created = json.loads(
+            reg_tools["cronjob"].invoke(
+                {
+                    "action": "create",
+                    "name": "cfg-target-job",
+                    "schedule": "0 8 * * *",
+                    "prompt": "Check",
+                }
+            )
+        )
+        assert cfg_created["success"] is True
+        assert cfg_created["job"]["delivery_target"] == "telegram:777"
+    finally:
+        target_ctx.session_archive.close()
 
 
 def test_mcp_loader_empty_and_configured_servers(monkeypatch: pytest.MonkeyPatch) -> None:

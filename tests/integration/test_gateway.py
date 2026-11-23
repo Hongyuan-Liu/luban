@@ -733,3 +733,110 @@ def test_gateway_live_http_adapter_and_telegram_reference_adapter(tmp_path: Path
             archive.close()
 
     asyncio.run(_run())
+
+
+def test_gateway_rejects_shared_mutations_strips_webhook_metadata_and_isolates_todos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, ws = _make_env(tmp_path)
+    chat_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Normal HTTP reply despite spoofed metadata."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "ta1",
+                        "name": "todo",
+                        "args": {"action": "add", "content": "Chat A secret todo"},
+                    }
+                ],
+            ),
+            AIMessage(content="Chat A saved todo."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "tb1", "name": "todo", "args": {"action": "get"}},
+                ],
+            ),
+            AIMessage(content="Chat B has no todos."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "ta2", "name": "todo", "args": {"action": "get"}},
+                ],
+            ),
+            AIMessage(content="New thread has no todos."),
+        ]
+    )
+
+    archive = SessionArchive(paths.archive_db)
+    checkpointer = InMemorySaver()
+    runtimes = build_gateway_runtimes(
+        HermesConfig(),
+        paths,
+        ws,
+        checkpointer,
+        session_archive=archive,
+        model_override=chat_llm,
+    )
+    try:
+        # Leave webhook_runtime=None so spoofed metadata={"webhook": true} would 500 if trusted.
+        router = SessionRouter(paths.gateway_routes_file, runtimes.runtime, webhook_runtime=None)
+        app = create_http_app(router, archive)
+        initial_model = runtimes.runtime.current_model_name()
+        initial_personality = runtimes.runtime.current_personality_name()
+
+        with TestClient(app) as client:
+            # 1. Spoofed {"metadata": {"webhook": true}} on /v1/chat must be ignored/stripped.
+            spoof = client.post(
+                "/v1/chat",
+                json={
+                    "chat_id": "chat-spoof",
+                    "text": "hello",
+                    "metadata": {"webhook": True, "note": "keep"},
+                },
+            )
+            assert spoof.status_code == 200
+            assert spoof.json()["reply"] == "Normal HTTP reply despite spoofed metadata."
+
+            # 2. /model and /personality are rejected cleanly on gateway without mutating runtime.
+            for cmd in ("/model openai:gpt-3.5-turbo", "/model", "/personality pirate"):
+                resp = client.post("/v1/chat", json={"chat_id": "chat-cmd", "text": cmd})
+                assert resp.status_code == 200
+                assert "disabled" in resp.json()["reply"].lower()
+                assert runtimes.runtime.current_model_name() == initial_model
+                assert runtimes.runtime.current_personality_name() == initial_personality
+
+            # 3. Unexpected exception inside handle_slash_command returns clean message, not 500.
+            async def _boom(tid: str, raw: str) -> Any:
+                del tid, raw
+                raise RuntimeError("boom in command")
+
+            monkeypatch.setattr(runtimes.runtime, "handle_slash_command", _boom)
+            err_resp = client.post("/v1/chat", json={"chat_id": "chat-cmd", "text": "/help"})
+            assert err_resp.status_code == 200
+            assert "boom in command" in err_resp.json()["reply"]
+            monkeypatch.undo()
+
+            # 4. Todo state is isolated per thread_id across chats and across /new.
+            res_a = client.post("/v1/chat", json={"chat_id": "chat-a", "text": "add todo"})
+            assert res_a.status_code == 200
+            res_b = client.post("/v1/chat", json={"chat_id": "chat-b", "text": "get todos"})
+            assert res_b.status_code == 200
+            chat_b_tool_msgs = [m for m in chat_llm.recorded_calls[4] if isinstance(m, ToolMessage)]
+            assert len(chat_b_tool_msgs) == 1
+            assert json.loads(str(chat_b_tool_msgs[0].content))["items"] == []
+
+            new_resp = client.post("/v1/chat", json={"chat_id": "chat-a", "text": "/new"})
+            assert new_resp.status_code == 200
+            res_a_new = client.post("/v1/chat", json={"chat_id": "chat-a", "text": "get todos"})
+            assert res_a_new.status_code == 200
+            chat_a_new_tool_msgs = [
+                m for m in chat_llm.recorded_calls[6] if isinstance(m, ToolMessage)
+            ]
+            assert len(chat_a_new_tool_msgs) == 1
+            assert json.loads(str(chat_a_new_tool_msgs[0].content))["items"] == []
+    finally:
+        runtimes.close()
+        archive.close()

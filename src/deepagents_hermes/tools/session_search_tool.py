@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
 
 from deepagents_hermes.storage import SessionArchive
+from deepagents_hermes.tools._utils import DEFAULT_TOOL_CONFIG, resolve_tool_thread_id
 
 
 def create_session_search_tool(
@@ -25,6 +27,7 @@ def create_session_search_tool(
         window: int = 5,
         include_cron: bool = True,
         exclude_current_thread: bool = True,
+        config: RunnableConfig = DEFAULT_TOOL_CONFIG,
     ) -> str:
         """Search, browse, or scroll archived session transcripts.
 
@@ -36,7 +39,8 @@ def create_session_search_tool(
         cleaned_query = query.strip() if query is not None else ""
         if cleaned_query:
             effective_limit = 5 if limit is None else limit
-            exclude_tid = current_thread_id if exclude_current_thread else None
+            active_thread_id = resolve_tool_thread_id(config, default=current_thread_id)
+            exclude_tid = active_thread_id if exclude_current_thread else None
             hits = archive.search_discover(
                 cleaned_query,
                 limit=effective_limit,

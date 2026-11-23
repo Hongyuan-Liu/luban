@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 
 import click
+from langchain_core.tools import BaseTool
 
-from deepagents_hermes.config import HermesConfig, HermesPaths, load_env_secrets, resolve_paths
+from deepagents_hermes.config import (
+    HermesConfig,
+    HermesPaths,
+    MCPServerConfig,
+    load_env_secrets,
+    resolve_paths,
+)
+from deepagents_hermes.tools import MCPLoader
 
 
 @dataclass(slots=True)
@@ -44,9 +55,29 @@ def with_model_override(config: HermesConfig, model_spec: str | None) -> HermesC
     )
 
 
+@asynccontextmanager
+async def open_mcp_tools(
+    config: HermesConfig,
+    *,
+    loader_cls: Callable[[dict[str, MCPServerConfig]], Any] = MCPLoader,
+) -> AsyncIterator[list[BaseTool]]:
+    """Load MCP tools when `mcp_servers` is configured and `mcp` or `full` is enabled."""
+    enabled = set(config.toolsets.enabled)
+    if (
+        config.mcp_servers
+        and ("mcp" in enabled or "full" in enabled)
+        and "webhook_safe" not in enabled
+    ):
+        async with loader_cls(config.mcp_servers) as mcp_loader:
+            yield list(await mcp_loader.load_tools())
+            return
+    yield []
+
+
 __all__ = [
     "CliContext",
     "apply_env_secrets",
     "get_cli_context",
+    "open_mcp_tools",
     "with_model_override",
 ]

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
 
 from deepagents_hermes.config import HermesConfig, SecurityConfig, load_config, resolve_paths
@@ -695,6 +695,94 @@ def test_runtime_undo_recovers_from_hitl_interrupt_and_clears_next_tasks(
                 follow_up = await runtime.run_turn("t-int", "follow-up")
                 assert follow_up.final_text == "Follow-up reply."
                 assert keepdir.exists()
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_undo_skips_arbitrary_lc_source_and_compress_guards_interrupt_and_model_error(
+    tmp_path: Path,
+) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    class _InterruptAndFailSummaryModel(ScriptedFakeChatModel):
+        def _next_message(self, messages: list[Any]) -> AIMessage:
+            last = messages[-1]
+            if isinstance(last, HumanMessage) and "Conversation to compress:" in str(last.content):
+                raise RuntimeError("summarizer unavailable")
+            return super()._next_message(messages)
+
+    llm = _InterruptAndFailSummaryModel(
+        responses=[
+            AIMessage(content="Reply one."),
+            AIMessage(content="Reply two."),
+            AIMessage(content="Retried real prompt."),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "e1", "name": "execute", "args": {"command": "rm -rf keepme"}}],
+            ),
+        ]
+    )
+
+    async def cancelling_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        raise asyncio.CancelledError
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                # 1. /undo and /retry skip arbitrary synthetic HumanMessages (e.g. read_file_media)
+                await runtime.run_turn("t-synth", "real turn 1")
+                await runtime.run_turn("t-synth", "real turn 2")
+                await runtime.bundle.graph.aupdate_state(
+                    {"configurable": {"thread_id": "t-synth"}},
+                    {
+                        "messages": [
+                            HumanMessage(
+                                content="<image url='/tmp/x.png'/>",
+                                additional_kwargs={"lc_source": "read_file_media"},
+                            )
+                        ]
+                    },
+                )
+                undo_msg = await runtime.undo_last_turn("t-synth")
+                assert "real turn 2" in undo_msg
+                retry_res = await runtime.handle_slash_command("t-synth", "/retry")
+                assert retry_res.forwarded_prompt == "real turn 2"
+                await runtime.run_turn("t-synth", retry_res.forwarded_prompt or "")
+
+                # 2. compress_thread falls back cleanly to _fallback_summary when model errors
+                comp_msg = await runtime.compress_thread("t-synth")
+                assert "compressed" in comp_msg.lower()
+                st_comp = await runtime.bundle.graph.aget_state(
+                    {"configurable": {"thread_id": "t-synth"}}
+                )
+                ev = st_comp.values.get("_summarization_event")
+                assert ev is not None
+                assert "[CONTEXT SUMMARY]:" in str(ev["summary_message"].content)
+
+                # 3. compress_thread refuses cleanly when a HITL approval interrupt is pending
+                with pytest.raises(asyncio.CancelledError):
+                    await runtime.run_turn(
+                        "t-pending-int",
+                        "trigger interrupt",
+                        approval_handler=cancelling_handler,
+                    )
+                refusal = await runtime.compress_thread("t-pending-int")
+                assert "cannot compress" in refusal.lower()
+                assert "interrupt" in refusal.lower()
+                st_int = await runtime.bundle.graph.aget_state(
+                    {"configurable": {"thread_id": "t-pending-int"}}
+                )
+                assert st_int.values.get("_summarization_event") is None
             finally:
                 runtime.close()
 

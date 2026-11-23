@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from deepagents import create_deep_agent
 from deepagents.backends.composite import CompositeBackend
+from deepagents.middleware.summarization import (
+    SummarizationMiddleware,
+    compute_summarization_defaults,
+)
 from langchain.agents.middleware import AgentMiddleware, ModelFallbackMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
@@ -61,6 +65,35 @@ def _resolve_model_label(active_model: BaseChatModel, config: HermesConfig, pass
         getattr(active_model, "model_name", None)
         or getattr(active_model, "model", None)
         or config.model.primary
+    )
+
+
+def _build_summarization_middleware(
+    model: BaseChatModel,
+    backend: CompositeBackend,
+    auto_compact_threshold: float,
+) -> SummarizationMiddleware:
+    """Create `SummarizationMiddleware` (slot `'SummarizationMiddleware'`) wired to config."""
+    defaults = compute_summarization_defaults(model)
+    has_profile = isinstance(model.profile, Mapping) and isinstance(
+        model.profile.get("max_input_tokens"), int
+    )
+    if has_profile:
+        trigger: Any = ("fraction", auto_compact_threshold)
+        truncate_args: Any = {
+            **(defaults["truncate_args_settings"] or {}),
+            "trigger": ("fraction", auto_compact_threshold),
+        }
+    else:
+        trigger = ("tokens", max(1, int(200_000 * auto_compact_threshold)))
+        truncate_args = defaults["truncate_args_settings"]
+    return SummarizationMiddleware(
+        model=model,
+        backend=backend,
+        trigger=trigger,
+        keep=defaults["keep"],
+        trim_tokens_to_summarize=None,
+        truncate_args_settings=truncate_args,
     )
 
 
@@ -145,7 +178,13 @@ def build_hermes_agent(
     ]
 
     resolved_personality = personality if personality is not None else config.context.personality
-    middlewares: list[AgentMiddleware[Any, Any, Any]] = []
+    middlewares: list[AgentMiddleware[Any, Any, Any]] = [
+        _build_summarization_middleware(
+            active_model,
+            backend,
+            config.context.auto_compact_threshold,
+        )
+    ]
     if read_only_backend and enabled_toolsets is not None and "webhook_safe" in enabled_toolsets:
         # Restrict untrusted webhook agents to read-only filesystem tools in-place.
         middlewares.append(_build_read_only_fs_middleware(backend))

@@ -6,7 +6,10 @@ import json
 import threading
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
+
+from deepagents_hermes.tools._utils import DEFAULT_TOOL_CONFIG, resolve_tool_thread_id
 
 _VALID_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
 
@@ -40,11 +43,16 @@ def _counts(items: list[dict[str, str]]) -> dict[str, int]:
 
 
 def create_todo_tool() -> BaseTool:
-    """Create a stateful per-session `todo` tool."""
+    """Create a stateful per-thread `todo` tool."""
     lock = threading.Lock()
-    state: list[dict[str, str]] = []
+    states: dict[str, list[dict[str, str]]] = {}
 
-    def _response(action: str, *, message: str = "") -> str:
+    def _response(
+        action: str,
+        state: list[dict[str, str]],
+        *,
+        message: str = "",
+    ) -> str:
         snapshot = [dict(item) for item in state]
         return json.dumps(
             {
@@ -65,6 +73,7 @@ def create_todo_tool() -> BaseTool:
         id: str | None = None,
         content: str | None = None,
         status: str | None = None,
+        config: RunnableConfig = DEFAULT_TOOL_CONFIG,
     ) -> str:
         """Track and update structured tasks for the current session.
 
@@ -75,13 +84,15 @@ def create_todo_tool() -> BaseTool:
             content: Task description for single-item "add" or "update".
             status: Task status ("pending", "in_progress", "completed", "cancelled").
         """
+        thread_id = resolve_tool_thread_id(config, default="default") or "default"
         with lock:
+            state = states.setdefault(thread_id, [])
             if action in ("get", "list"):
-                return _response(action)
+                return _response(action, state)
 
             if action == "clear":
                 state.clear()
-                return _response(action, message="Cleared todo list.")
+                return _response(action, state, message="Cleared todo list.")
 
             if action == "set":
                 if items is None:
@@ -123,7 +134,7 @@ def create_todo_tool() -> BaseTool:
                     seen_ids.add(entry["id"])
                     normalized.append(entry)
                 state[:] = normalized
-                return _response(action, message=f"Set {len(state)} todo item(s).")
+                return _response(action, state, message=f"Set {len(state)} todo item(s).")
 
             if action == "add":
                 existing_ids = {item["id"] for item in state}
@@ -176,7 +187,7 @@ def create_todo_tool() -> BaseTool:
                     existing_ids.add(entry["id"])
                     added.append(entry)
                 state.extend(added)
-                return _response(action, message=f"Added {len(added)} todo item(s).")
+                return _response(action, state, message=f"Added {len(added)} todo item(s).")
 
             if action == "update":
                 if not id:
@@ -222,7 +233,7 @@ def create_todo_tool() -> BaseTool:
                             ensure_ascii=False,
                         )
                     target["content"] = cleaned
-                return _response(action, message=f"Updated todo item {id!r}.")
+                return _response(action, state, message=f"Updated todo item {id!r}.")
 
         return json.dumps(
             {

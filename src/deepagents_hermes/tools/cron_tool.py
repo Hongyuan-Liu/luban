@@ -50,8 +50,13 @@ def _serialize_job(job: Any) -> Any:
     return job
 
 
-def create_cron_tool(cron_store: CronStoreProtocol | None = None) -> BaseTool:
+def create_cron_tool(
+    cron_store: CronStoreProtocol | None = None,
+    *,
+    default_delivery_target: str = "local",
+) -> BaseTool:
     """Create the `cronjob` tool bound to an optional `CronStoreProtocol`."""
+    resolved_default_target = (default_delivery_target or "local").strip() or "local"
 
     @tool("cronjob")
     def cron_tool(
@@ -123,11 +128,16 @@ def create_cron_tool(cron_store: CronStoreProtocol | None = None) -> BaseTool:
                         },
                         ensure_ascii=False,
                     )
+                resolved_target = (
+                    delivery_target.strip()
+                    if delivery_target is not None and delivery_target.strip()
+                    else resolved_default_target
+                )
                 job = cron_store.create_job(
                     name=name,
                     schedule=schedule,
                     prompt=prompt,
-                    delivery_target=delivery_target or "local",
+                    delivery_target=resolved_target,
                     enabled=True if enabled is None else enabled,
                 )
                 return json.dumps(

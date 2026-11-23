@@ -94,7 +94,7 @@ flowchart LR
    - 若本步调用了其他工具，累计 `tool_calls_in_window`；当模型以纯文本结束本轮且满足 `turns_since_learning + 1 >= interval_turns`（默认 3）和 `tool_calls_in_window >= min_tool_calls`（默认 5）时，将 `pending_learning_nudge = True` 并归零计数器——**当前轮立刻返回用户，零额外延迟**。
 2. **下轮瞬态注入（`wrap_model_call` / `awrap_model_call`）**：
    - 当下一轮用户继续提问时，若 `request.state.get("pending_learning_nudge")` 为 `True`，通过 `request.override(messages=[*request.messages, HumanMessage(content=_LEARNING_NUDGE_TEXT, additional_kwargs={"lc_source": "learning_nudge"})])` 临时在请求消息尾追加提示。
-   - **三重无痕隔离**：不修改 `SystemMessage`（不破前缀缓存）、不写回 LangGraph `messages` state（不进 Checkpointer）、且即使进入某些钩子也会被 `SessionArchiveMiddleware`（`_IGNORED_LC_SOURCES`）和 `/undo`（`_SYNTHETIC_HUMAN_SOURCES`）过滤忽略！
+   - **三重无痕隔离**：不修改 `SystemMessage`（不破前缀缓存）、不写回 LangGraph `messages` state（不进 Checkpointer）、且即使进入某些钩子也会被 `SessionArchiveMiddleware`（`_IGNORED_LC_SOURCES`）和 `/undo`（`_is_user_human_message()` 检查 `not msg.additional_kwargs.get("lc_source")`）过滤忽略！
 
 ---
 
@@ -120,7 +120,7 @@ flowchart LR
 4. **压缩谱系去重（`resolve_lineage_root`）**：一次长会话经过 3 次压缩会拆成 4 个 `session_id`；`resolve_lineage_root()` 沿 `parent_session_id` 链表回溯到根会话 ID（带循环引用保护），确保同一条血缘链路在结果中只占 1 个名额。
 5. **Bookends 去摘要污染（复现 Hermes `#43175`）**：每个命中会话除返回锚点前后 `±5` 条消息外，还附带首尾各 3 条 `bookend_start` / `bookend_end` 作为上下文骨架；构造 Bookends 时通过 [`is_compaction_message()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/storage/models.py#L164-L166) 剔除 `[CONTEXT COMPACTION` / `[CONTEXT SUMMARY]:` 机器摘要前缀，防止把旧压缩载荷重新灌进新会话。
 
-### 5.3 三态单形接口（[`create_session_search_tool`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/session_search_tool.py#L13-L89)）
+### 5.3 三态单形接口（[`create_session_search_tool`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/session_search_tool.py#L16-L94)）
 
 | 参数组合 | 推断模式 | 底层调用与输出 |
 | --- | --- | --- |

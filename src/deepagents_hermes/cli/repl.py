@@ -14,6 +14,7 @@ from typing import Any, Literal
 import click
 from langchain_core.language_models.chat_models import BaseChatModel
 
+from deepagents_hermes.cli.commands import open_mcp_tools
 from deepagents_hermes.config import HermesConfig, HermesPaths
 from deepagents_hermes.cron import CronStore
 from deepagents_hermes.runtime import (
@@ -29,6 +30,7 @@ from deepagents_hermes.runtime import (
     TurnError,
 )
 from deepagents_hermes.storage import open_checkpointer
+from deepagents_hermes.tools import MCPLoader
 
 _APPROVAL_OPTIONS_LINE = "Options: [y] allow / [s] session / [a] permanent / [n] deny / [e] edit"
 _EXIT_COMMANDS = frozenset({"/exit", "/quit"})
@@ -100,7 +102,10 @@ async def run_repl(
     current_thread_id = thread_id or f"thread-{uuid.uuid4().hex[:12]}"
     pending_pinned_skills: list[str] = []
 
-    async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+    async with (
+        open_checkpointer(paths.checkpoints_db) as checkpointer,
+        open_mcp_tools(config, loader_cls=MCPLoader) as mcp_tools,
+    ):
         runtime = AgentSessionRuntime(
             config,
             paths,
@@ -110,6 +115,7 @@ async def run_repl(
             cron_store=cron_store,
             source="cli",
             approval_mode_override=approval_mode_override,
+            extra_tools=mcp_tools,
             personality=personality,
         )
         try:
@@ -139,7 +145,11 @@ async def run_repl(
                 turn_skills: list[str] | None = None
 
                 if stripped.startswith("/"):
-                    cmd_res = await runtime.handle_slash_command(current_thread_id, stripped)
+                    try:
+                        cmd_res = await runtime.handle_slash_command(current_thread_id, stripped)
+                    except Exception as exc:  # noqa: BLE001 - keep REPL alive on command failure
+                        emit_line(f"[error] {exc}")
+                        continue
                     if cmd_res.output:
                         emit_line(cmd_res.output)
                     if cmd_res.new_thread_id is not None:

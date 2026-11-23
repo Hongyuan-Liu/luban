@@ -50,7 +50,11 @@ def cron_list(ctx: click.Context) -> None:
 @click.option("--name", required=True, help="Human-readable job name.")
 @click.option("--schedule", required=True, help="5-field cron expression (e.g. '0 9 * * *').")
 @click.option("--prompt", required=True, help="Prompt executed when the job fires.")
-@click.option("--target", default="local", show_default=True, help="Delivery target.")
+@click.option(
+    "--target",
+    default=None,
+    help="Delivery target (defaults to cron.default_delivery_target).",
+)
 @click.option("--model", "model_override", default=None, help="Optional model override.")
 @click.option("--disabled", is_flag=True, default=False, help="Create the job disabled.")
 @click.pass_context
@@ -59,18 +63,24 @@ def cron_add(
     name: str,
     schedule: str,
     prompt: str,
-    target: str,
+    target: str | None,
     model_override: str | None,
     disabled: bool,
 ) -> None:
     """Create and persist a scheduled cron job."""
+    paths = get_cli_context(ctx).paths
+    resolved_target = (
+        target.strip()
+        if target is not None and target.strip()
+        else load_config(paths).cron.default_delivery_target
+    )
     store = _open_store(ctx)
     try:
         job = store.create_job(
             name=name,
             schedule=schedule,
             prompt=prompt,
-            delivery_target=target,
+            delivery_target=resolved_target,
             model_override=model_override,
             enabled=not disabled,
         )

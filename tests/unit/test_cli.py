@@ -7,13 +7,15 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from click.testing import CliRunner
 from langchain_core.messages import AIMessage
+from langchain_core.tools import BaseTool, tool
 
 from deepagents_hermes.cli.app import cli, main
+from deepagents_hermes.cli.commands.gateway_cmd import start_gateway_host
 from deepagents_hermes.cli.repl import run_repl
 from deepagents_hermes.config import (
     HermesConfig,
@@ -395,3 +397,180 @@ def test_cli_cron_tick_and_run_and_module_entrypoint(
     )
     assert proc.returncode == 0
     assert "Usage:" in proc.stdout
+
+
+def test_cli_repl_invalid_model_slash_command_does_not_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = resolve_paths(base_dir=tmp_path / "home")
+    paths.ensure_dirs()
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    def _bad_init(spec: str, **kwargs: Any) -> Any:
+        del kwargs
+        raise ValueError(f"Unknown model provider: {spec}")
+
+    monkeypatch.setattr("deepagents_hermes.agent.models.init_chat_model", _bad_init)
+
+    inputs = iter(["/model bogus:invalid-model", "/help", "/exit"])
+    outputs: list[str] = []
+    asyncio.run(
+        run_repl(
+            config=HermesConfig(),
+            paths=paths,
+            workspace_dir=ws,
+            model_override=ScriptedFakeChatModel(responses=[AIMessage(content="ok")]),
+            input_fn=lambda _: next(inputs),
+            output_fn=outputs.append,
+        )
+    )
+    joined = "\n".join(outputs)
+    assert "[error]" in joined
+    assert "Unknown model provider: bogus:invalid-model" in joined
+    assert "Available slash commands:" in joined
+
+
+def test_cli_cron_add_uses_configured_default_delivery_target(tmp_path: Path) -> None:
+    runner = CliRunner()
+    home = tmp_path / "home"
+    paths = resolve_paths(base_dir=home)
+    paths.ensure_dirs()
+    cfg = HermesConfig()
+    cfg.cron.default_delivery_target = "telegram:555123"
+    save_config(paths, cfg)
+
+    env = {"DEEPAGENTS_HERMES_HOME": str(home)}
+    add_res = runner.invoke(
+        cli,
+        ["cron", "add", "--name", "cfg-job", "--schedule", "0 9 * * *", "--prompt", "hi"],
+        env=env,
+    )
+    assert add_res.exit_code == 0
+    list_res = runner.invoke(cli, ["cron", "list"], env=env)
+    assert "target=telegram:555123" in list_res.output
+
+
+def test_cli_and_gateway_wire_mcp_loader_and_exclude_from_webhook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    home = tmp_path / "home"
+    paths = resolve_paths(base_dir=home)
+    paths.ensure_dirs()
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    @tool
+    def mcp_ping(text: str) -> str:
+        """MCP ping tool."""
+        return f"pong:{text}"
+
+    loader_calls: list[dict[str, MCPServerConfig]] = []
+
+    class _FakeMCPLoader:
+        def __init__(self, servers: dict[str, MCPServerConfig]) -> None:
+            loader_calls.append(dict(servers))
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def load_tools(self) -> list[BaseTool]:
+            return [mcp_ping]
+
+    monkeypatch.setattr("deepagents_hermes.cli.app.MCPLoader", _FakeMCPLoader)
+    monkeypatch.setattr("deepagents_hermes.cli.repl.MCPLoader", _FakeMCPLoader)
+    monkeypatch.setattr("deepagents_hermes.cli.commands.gateway_cmd.MCPLoader", _FakeMCPLoader)
+
+    # 1. When "mcp" is NOT enabled, MCPLoader must not be called.
+    disabled_cfg = HermesConfig(
+        mcp_servers={"demo": MCPServerConfig(transport="stdio", command="echo")}
+    )
+    save_config(paths, disabled_cfg)
+    oneshot_llm_disabled = ScriptedFakeChatModel(responses=[AIMessage(content="no mcp")])
+    monkeypatch.setattr(
+        "deepagents_hermes.agent.factory.create_chat_model",
+        lambda *_a, **_kw: oneshot_llm_disabled,
+    )
+    res_no_mcp = runner.invoke(
+        cli,
+        ["run", "--workspace", str(ws), "hello"],
+        env={"DEEPAGENTS_HERMES_HOME": str(home)},
+    )
+    assert res_no_mcp.exit_code == 0
+    assert loader_calls == []
+    assert "mcp_ping" not in oneshot_llm_disabled.bound_tool_names
+
+    # 2. When "mcp" IS enabled, oneshot, REPL, and gateway load MCP tools (and exclude from webhook).
+    enabled_cfg = HermesConfig(
+        mcp_servers={"demo": MCPServerConfig(transport="stdio", command="echo")}
+    )
+    enabled_cfg.toolsets.enabled = [*enabled_cfg.toolsets.enabled, "mcp"]
+    save_config(paths, enabled_cfg)
+
+    oneshot_llm_enabled = ScriptedFakeChatModel(responses=[AIMessage(content="with mcp")])
+    monkeypatch.setattr(
+        "deepagents_hermes.agent.factory.create_chat_model",
+        lambda *_a, **_kw: oneshot_llm_enabled,
+    )
+    res_mcp = runner.invoke(
+        cli,
+        ["run", "--workspace", str(ws), "hello"],
+        env={"DEEPAGENTS_HERMES_HOME": str(home)},
+    )
+    assert res_mcp.exit_code == 0
+    assert len(loader_calls) == 1
+    assert "mcp_ping" in oneshot_llm_enabled.bound_tool_names
+
+    repl_llm = ScriptedFakeChatModel(responses=[AIMessage(content="repl ok")])
+    repl_inputs = iter(["hi", "/exit"])
+    asyncio.run(
+        run_repl(
+            enabled_cfg,
+            paths,
+            ws,
+            model_override=repl_llm,
+            input_fn=lambda _: next(repl_inputs),
+            output_fn=lambda _s: None,
+        )
+    )
+    assert len(loader_calls) == 2
+    assert "mcp_ping" in repl_llm.bound_tool_names
+
+    gw_captured: dict[str, Any] = {}
+
+    async def fake_serve_forever(self: Any, *, stop_event: Any = None) -> None:
+        del stop_event
+        gw_captured["chat_tools"] = {
+            t.name
+            for t in self.router.runtime.bundle.graph.nodes["tools"].bound.tools_by_name.values()
+        }
+        gw_captured["webhook_tools"] = {
+            t.name
+            for t in self.router.webhook_runtime.bundle.graph.nodes[
+                "tools"
+            ].bound.tools_by_name.values()
+        }
+
+    monkeypatch.setattr(
+        "deepagents_hermes.gateway.host.GatewayHost.serve_forever", fake_serve_forever
+    )
+    gw_llm = ScriptedFakeChatModel(responses=[AIMessage(content="gw ok")])
+    monkeypatch.setattr(
+        "deepagents_hermes.agent.factory.create_chat_model", lambda *_a, **_kw: gw_llm
+    )
+    asyncio.run(
+        start_gateway_host(
+            enabled_cfg,
+            paths,
+            ws,
+            port=0,
+            enable_cron=False,
+        )
+    )
+    assert len(loader_calls) == 3
+    assert "mcp_ping" in gw_captured["chat_tools"]
+    assert "mcp_ping" not in gw_captured["webhook_tools"]

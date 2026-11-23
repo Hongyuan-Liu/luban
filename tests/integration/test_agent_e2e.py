@@ -25,6 +25,7 @@ from deepagents_hermes.agent import (
     create_chat_model,
 )
 from deepagents_hermes.config import (
+    ContextConfig,
     HermesConfig,
     LearningConfig,
     ModelConfig,
@@ -917,3 +918,102 @@ def test_e2e_subagent_read_only_researcher_without_backend_and_fork_worker_polic
         assert "denied" in str(wk_tool_msgs[0].content).lower()
     finally:
         archive.close()
+
+
+def test_e2e_session_search_excludes_active_thread_and_wires_auto_compact_threshold(
+    tmp_path: Path,
+) -> None:
+    paths = resolve_paths(base_dir=tmp_path / "home")
+    paths.ensure_dirs()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    # 1. session_search called via build_hermes_agent (ctx.current_thread_id=None)
+    #    dynamically resolves RunnableConfig thread_id for exclude_current_thread=True.
+    search_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Saved thread-other note."),
+            AIMessage(content="Saved thread-active note."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "ss_excl",
+                        "name": "session_search",
+                        "args": {"query": "nebula-token", "exclude_current_thread": True},
+                    }
+                ],
+            ),
+            AIMessage(content="Found only other thread."),
+        ]
+    )
+
+    async def _run_search() -> list[ToolMessage]:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            bundle = build_hermes_agent(
+                HermesConfig(),
+                paths,
+                workspace_dir=ws,
+                checkpointer=checkpointer,
+                model=search_llm,
+            )
+            try:
+                await bundle.graph.ainvoke(
+                    {"messages": [HumanMessage(content="Remember nebula-token in other thread")]},
+                    config={"configurable": {"thread_id": "thread-other"}},
+                )
+                await bundle.graph.ainvoke(
+                    {"messages": [HumanMessage(content="Remember nebula-token in active thread")]},
+                    config={"configurable": {"thread_id": "thread-active"}},
+                )
+                res = await bundle.graph.ainvoke(
+                    {"messages": [HumanMessage(content="Search nebula-token")]},
+                    config={"configurable": {"thread_id": "thread-active"}},
+                )
+                return [m for m in res["messages"] if isinstance(m, ToolMessage)]
+            finally:
+                bundle.session_archive.close()
+
+    tool_msgs = asyncio.run(_run_search())
+    assert len(tool_msgs) == 1
+    payload = str(tool_msgs[0].content)
+    assert "thread-other" in payload
+    assert "thread-active" not in payload
+
+    # 2. ContextConfig.auto_compact_threshold configures SummarizationMiddleware trigger.
+    #    With max_input_tokens=10000 and ~6500 tokens of history, 0.5 triggers compaction, 0.95 does not.
+    async def _run_compact(threshold: float) -> Any:
+        llm = ScriptedFakeChatModel(
+            profile={"max_input_tokens": 10000},
+            responses=[
+                AIMessage(content="Turn 1 ack."),
+                AIMessage(content="Auto summary."),
+                AIMessage(content="Turn 2 ack."),
+            ],
+        )
+        cfg = HermesConfig(context=ContextConfig(auto_compact_threshold=threshold))
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            bundle = build_hermes_agent(
+                cfg,
+                paths,
+                workspace_dir=ws,
+                checkpointer=checkpointer,
+                model=llm,
+            )
+            try:
+                tid = f"compact-{threshold}"
+                await bundle.graph.ainvoke(
+                    {"messages": [HumanMessage(content="hello " + ("a " * 3500))]},
+                    config={"configurable": {"thread_id": tid}},
+                )
+                await bundle.graph.ainvoke(
+                    {"messages": [HumanMessage(content="follow up " + ("b " * 3500))]},
+                    config={"configurable": {"thread_id": tid}},
+                )
+                st = await bundle.graph.aget_state({"configurable": {"thread_id": tid}})
+                return st.values.get("_summarization_event")
+            finally:
+                bundle.session_archive.close()
+
+    assert asyncio.run(_run_compact(0.5)) is not None
+    assert asyncio.run(_run_compact(0.95)) is None

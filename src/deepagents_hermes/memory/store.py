@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import logging
 import os
 import tempfile
 import time
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Literal
 
 from deepagents_hermes.security import ThreatScanner
+
+logger = logging.getLogger(__name__)
 
 ENTRY_DELIMITER = "\n§\n"
 _MAX_FAILURES_PER_TURN = 3
@@ -215,20 +218,29 @@ class CuratedMemoryStore:
     def load_from_disk(self) -> None:
         """Load `MEMORY.md` and `USER.md` entries and freeze the session snapshot once."""
         loaded: dict[MemoryTarget, list[str]] = {"memory": [], "user": []}
-        for target in ("memory", "user"):
-            target_key: MemoryTarget = target
-            path = self._target_path(target_key)
-            if path.exists():
-                raw = path.read_text(encoding="utf-8")
-                parsed = _parse_entries(raw)
-                self._entries[target_key] = parsed
-                self._last_hashes[target_key] = _sha256(raw)
-                loaded[target_key] = parsed
-            else:
-                self._entries[target_key] = []
-                self._last_hashes[target_key] = None
-                loaded[target_key] = []
-            self._initialized[target_key] = True
+        try:
+            with self._file_lock():
+                for target_key in ("memory", "user"):
+                    path = self._target_path(target_key)
+                    raw: str | None = None
+                    if path.exists():
+                        try:
+                            raw = path.read_text(encoding="utf-8")
+                        except (OSError, UnicodeDecodeError) as exc:
+                            logger.warning(
+                                "Failed to read %s during startup; keeping empty entries: %s",
+                                path,
+                                exc,
+                            )
+                    parsed = _parse_entries(raw) if raw is not None else []
+                    self._entries[target_key] = parsed
+                    self._last_hashes[target_key] = _sha256(raw) if raw is not None else None
+                    self._initialized[target_key] = True
+                    loaded[target_key] = parsed
+        except OSError as exc:
+            logger.warning(
+                "Failed to lock memory directory %s on startup: %s", self._memories_dir, exc
+            )
 
         if self._frozen_snapshot is None:
             self._frozen_snapshot = {
@@ -306,6 +318,24 @@ class CuratedMemoryStore:
             )
         return matches[0], None
 
+    def _validate_entry_content_locked(
+        self, target: MemoryTarget, cleaned: str, *, action_label: str, empty_message: str
+    ) -> MemoryResult | None:
+        if (threat := self._scanner.first_threat_message(cleaned, scope="strict")) is not None:
+            return self._error_result(
+                target,
+                f"Blocked memory {action_label} by security scanner: {threat}",
+                entries=self._entries[target],
+                char_limit=self._limits[target],
+            )
+        if not cleaned:
+            return self._record_consolidation_failure(target, empty_message)
+        if ENTRY_DELIMITER in cleaned or any(line.strip() == "§" for line in cleaned.splitlines()):
+            return self._record_consolidation_failure(
+                target, "Memory entry content cannot contain the reserved '§' entry delimiter."
+            )
+        return None
+
     def add(self, target: MemoryTarget, content: str) -> MemoryResult:
         """Append a new entry to `MEMORY.md` or `USER.md`."""
         if target not in _TARGET_FILENAMES:
@@ -317,17 +347,14 @@ class CuratedMemoryStore:
         with self._file_lock():
             if (drift_err := self._sync_and_check_drift_locked(target)) is not None:
                 return drift_err
-            if (threat := self._scanner.first_threat_message(cleaned, scope="strict")) is not None:
-                return self._error_result(
-                    target,
-                    f"Blocked memory entry by security scanner: {threat}",
-                    entries=self._entries[target],
-                    char_limit=self._limits[target],
-                )
-            if not cleaned:
-                return self._record_consolidation_failure(
-                    target, "Memory entry content cannot be empty."
-                )
+            val_err = self._validate_entry_content_locked(
+                target,
+                cleaned,
+                action_label="entry",
+                empty_message="Memory entry content cannot be empty.",
+            )
+            if val_err is not None:
+                return val_err
 
             current = list(self._entries[target])
             if cleaned in current:
@@ -367,17 +394,14 @@ class CuratedMemoryStore:
         with self._file_lock():
             if (drift_err := self._sync_and_check_drift_locked(target)) is not None:
                 return drift_err
-            if (threat := self._scanner.first_threat_message(cleaned, scope="strict")) is not None:
-                return self._error_result(
-                    target,
-                    f"Blocked memory replacement by security scanner: {threat}",
-                    entries=self._entries[target],
-                    char_limit=self._limits[target],
-                )
-            if not cleaned:
-                return self._record_consolidation_failure(
-                    target, "Replacement memory entry content cannot be empty."
-                )
+            val_err = self._validate_entry_content_locked(
+                target,
+                cleaned,
+                action_label="replacement",
+                empty_message="Replacement memory entry content cannot be empty.",
+            )
+            if val_err is not None:
+                return val_err
 
             current = list(self._entries[target])
             idx, match_err = self._resolve_match_index(current, old_text)

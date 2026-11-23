@@ -19,7 +19,7 @@
 | `automation` | `cronjob` | 受 `cfg.cron.enabled` 门控；通过 `CronStoreProtocol` 解耦 `cron/` |
 | `web` | `web_fetch` | 按需启用 |
 | `mcp` | 由 `MCPLoader` 动态加载 | 配置 `mcp_servers` 后追加 |
-| `webhook_safe`（别名） | 交集收口至 `{"core", "web", "webhook_safe"}` | 强制屏蔽 `{"cronjob", "skill_manage", "memory", "session_search"}`，防不可信 Webhook 污染持久记忆/定时任务 |
+| `webhook_safe`（别名） | 交集收口至 `{"core", "web", "webhook_safe"}` | 强制屏蔽 `{"cronjob", "skill_manage", "memory", "session_search"}` 及一切 `extra_tools`/MCP 扩展，防不可信 Webhook 污染持久记忆/定时任务 |
 | `full`（别名） | 展开为全部 5 个具体 Toolset | 除非同时指定 `webhook_safe`（此时交集策略优先） |
 
 ### 1.2 `web_fetch` 的 SSRF 多层校验
@@ -31,7 +31,7 @@
 
 ### 1.3 `MCPLoader`（基于 `langchain-mcp-adapters`）
 
-[`tools/mcp_loader.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/mcp_loader.py) 用 [`build_mcp_connections()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/mcp_loader.py#L15-L46) 将 `HermesConfig.mcp_servers` 转换为 `MultiServerMCPClient` 所需连接配置，支持 `stdio`、`streamable_http`、`sse` 三种传输以及 `tool_name_prefix` 防冲突。
+[`tools/mcp_loader.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/mcp_loader.py) 用 [`build_mcp_connections()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/mcp_loader.py#L15-L46) 将 `HermesConfig.mcp_servers` 转换为 `MultiServerMCPClient` 所需连接配置，支持 `stdio`、`streamable_http`、`sse` 三种传输以及 `tool_name_prefix` 防冲突。当 `config.mcp_servers` 非空且 `"mcp"` 或 `"full"` 启用时，CLI（`repl.py` / `app.py` `_run_oneshot`）与 Gateway（`gateway_cmd.py`）通过 `open_mcp_tools()` 异步加载并注入主运行时 `extra_tools`（同时严格排除出 `webhook_runtime`）。
 
 ---
 

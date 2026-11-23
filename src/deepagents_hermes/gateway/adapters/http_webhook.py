@@ -140,12 +140,14 @@ def create_http_app(
 
     @app.post("/v1/chat", dependencies=[Depends(_verify_auth)])
     async def chat(req: ChatRequest) -> Any:
+        sanitized_metadata = {k: v for k, v in req.metadata.items() if k != "webhook"}
         incoming = IncomingMessage(
             platform="http",
             chat_id=req.chat_id,
             user_id=req.user_id,
             text=req.text,
-            metadata=dict(req.metadata),
+            metadata=sanitized_metadata,
+            is_webhook=False,
         )
         if not req.stream:
             outgoing = await router.dispatch(incoming)
@@ -236,6 +238,7 @@ def create_http_app(
             user_id=f"webhook:{source}",
             text=_build_webhook_prompt(source, payload),
             metadata={"webhook": True, "source": source, "payload": payload},
+            is_webhook=True,
         )
         try:
             outgoing = await router.dispatch(incoming, use_webhook=True)

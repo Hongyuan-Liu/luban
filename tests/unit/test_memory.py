@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -151,3 +153,55 @@ def test_render_memory_system_block() -> None:
     assert "0%" in block
     assert "MEMORY" in block
     assert "USER" in block
+
+
+def test_memory_rejects_delimiter_and_load_from_disk_handles_lock_and_corrupt_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = CuratedMemoryStore(tmp_path)
+    store.load_from_disk()
+    assert store.add("memory", "Safe baseline").success
+    # Inline section sign is fine, standalone delimiter line or ENTRY_DELIMITER is rejected
+    assert store.add("memory", "See § 3.2 for details").success
+
+    for bad in ("first\n§\nsecond", "trailing\n§", "§\nleading", "§"):
+        res = store.add("memory", bad)
+        assert not res.success and "delimiter" in (res.error or "").lower()
+        store.reset_turn_failures()
+
+    rep_bad = store.replace("memory", "Safe baseline", "broken\n§\nentry")
+    assert not rep_bad.success and "delimiter" in (rep_bad.error or "").lower()
+
+    # Subsequent valid add still succeeds without false-positive drift backup
+    ok_after = store.add("memory", "Still intact")
+    assert ok_after.success and ok_after.drift_backup is None
+
+    # Corrupt non-UTF-8 MEMORY.md during load_from_disk() logs warning & keeps empty safe snapshot
+    (tmp_path / "MEMORY.md").write_bytes(b"\xff\xfe\xfd")
+    corrupt_store = CuratedMemoryStore(tmp_path)
+    with caplog.at_level("WARNING"):
+        corrupt_store.load_from_disk()
+    assert corrupt_store.get_frozen_snapshot()["memory"] == ""
+    assert any("MEMORY.md" in rec.message for rec in caplog.records)
+
+    # PermissionError during load_from_disk() also falls back cleanly (acquires _file_lock)
+    lock_acquired = False
+    orig_lock = CuratedMemoryStore._file_lock
+
+    @contextmanager
+    def _tracking_lock(self: CuratedMemoryStore) -> Iterator[None]:
+        nonlocal lock_acquired
+        lock_acquired = True
+        with orig_lock(self):
+            yield
+
+    monkeypatch.setattr(CuratedMemoryStore, "_file_lock", _tracking_lock)
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda *a, **kw: (_ for _ in ()).throw(PermissionError("unreadable")),
+    )
+    unreadable_store = CuratedMemoryStore(tmp_path)
+    unreadable_store.load_from_disk()
+    assert lock_acquired is True
+    assert unreadable_store.get_frozen_snapshot() == {"memory": "", "user": ""}

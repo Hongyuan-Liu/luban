@@ -115,10 +115,11 @@ class ToolsetRegistry:
                 tools.append(built)
                 seen_names.add(built.name)
 
-        for extra in extra_tools:
-            if extra.name not in seen_names:
-                tools.append(extra)
-                seen_names.add(extra.name)
+        if not webhook_restricted:
+            for extra in extra_tools:
+                if extra.name not in seen_names:
+                    tools.append(extra)
+                    seen_names.add(extra.name)
 
         return tools
 
@@ -190,7 +191,10 @@ def build_default_registry() -> ToolsetRegistry:
             name="cronjob",
             toolset="automation",
             description="List, create, update, and remove scheduled cron jobs.",
-            factory=lambda ctx: create_cron_tool(ctx.cron_store),
+            factory=lambda ctx: create_cron_tool(
+                ctx.cron_store,
+                default_delivery_target=ctx.config.cron.default_delivery_target,
+            ),
             check_fn=lambda cfg: cfg.cron.enabled,
         )
     )

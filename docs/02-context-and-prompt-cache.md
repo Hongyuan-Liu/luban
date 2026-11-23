@@ -104,10 +104,10 @@ sequenceDiagram
 DeepAgents 提供了一个面向模型的 `SummarizationToolMiddleware`，允许模型自己调用压缩工具，但它受制于约 50% 上下文占用的硬阈值门控，且每轮都要向模型多暴露一个工具 Schema（违背 Hermes“窄腰原则”）。
 
 因此本项目的架构决断是：
-1. **自动压缩**：直接复用 `create_deep_agent()` 第 4 层的 `_DeepAgentsSummarizationMiddleware`（支持大工具结果 offload 到后端文件以及自动摘要）。
-2. **手动 `/compress`（或 `/compact`）**：由 [`compress_thread_on_graph()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/runtime/_state_ops.py#L346-L417) 在运行时层**无条件**执行：
+1. **自动压缩**：在 `factory.py` 中通过 [`_build_summarization_middleware()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/factory.py#L71-L97) 构造 `SummarizationMiddleware` 原地替换 `create_deep_agent()` 第 4 层槽位，将 `config.context.auto_compact_threshold` 绑定到压缩触发阈值（支持模型 `profile["max_input_tokens"]` 按比例触发或无 Profile 回退计数），并保留大工具结果 offload 到后端文件的能力。
+2. **手动 `/compress`（或 `/compact`）**：由 [`compress_thread_on_graph()`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/runtime/_state_ops.py#L345-L429) 在运行时层执行（若当前存在未决 `state.interrupts` 工具审批挂起，则安全拒绝并提示先处理审批或 `/undo`）：
    - 通过 `_effective_messages_for_summary()` 读取尚未被上次 `_summarization_event` 摘要过的有效消息切片（若已在末尾无新消息则提示无需压缩，防止重复无效摘要）；
-   - 直接调用当前模型（失败时有 `_fallback_summary()` 兜底）生成摘要，构造 `HumanMessage(content=f"[CONTEXT SUMMARY]: {summary_text}", additional_kwargs={"lc_source": "summarization"})` 和 `SummarizationEvent(cutoff_index=len(messages), ...)`；
+   - 在 `try/except Exception` 保护下直接调用当前模型（失败或空响应时自动回退 `_fallback_summary()` 兜底）生成摘要，构造 `HumanMessage(content=f"[CONTEXT SUMMARY]: {summary_text}", additional_kwargs={"lc_source": "summarization"})` 和 `SummarizationEvent(cutoff_index=len(messages), ...)`；
    - 同步调用 `session_archive.split_session_on_compression(thread_id, new_session_id)` 关闭旧归档段、开启新归档段；
    - **关键防二次切分（Double-Split Guard）**：调用 `graph.aupdate_state()` 时，**同时写入** 4 个字段：
      ```python

@@ -89,8 +89,9 @@ class CronScheduler:
 
     async def _execute_job(self, job: CronJob, *, now: datetime) -> CronRunResult:
         started = datetime.now(UTC)
-        next_run = compute_next_run(job.schedule, after=now)
+        next_run: str | None = job.next_run_at
         try:
+            next_run = compute_next_run(job.schedule, after=now)
             output_text = await self.runner(job)
         except Exception as exc:  # noqa: BLE001 - isolate job failures across tick
             finished = datetime.now(UTC)

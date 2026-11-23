@@ -16,6 +16,7 @@ class IncomingMessage:
     user_id: str
     text: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    is_webhook: bool = False
 
 
 @dataclass(slots=True)
@@ -26,6 +27,7 @@ class OutgoingMessage:
     chat_id: str
     text: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    is_webhook: bool = False
 
 
 MessageHandler = Callable[[IncomingMessage], Awaitable[OutgoingMessage | None]]

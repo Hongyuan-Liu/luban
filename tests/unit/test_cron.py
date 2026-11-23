@@ -241,3 +241,52 @@ def test_cron_scheduler_disabled_run_now_delivery_isolation_and_run_forever(tmp_
         assert ("local", "ran:good-job") in delivered
 
     asyncio.run(_run())
+
+
+def test_cron_scheduler_isolates_malformed_schedule_in_tick(tmp_path: Path) -> None:
+    async def _run() -> None:
+        jobs_file = tmp_path / "jobs.json"
+        outputs_dir = tmp_path / "outputs"
+        store = CronStore(jobs_file, outputs_dir)
+        valid_job = store.create_job("healthy-job", "* * * * *", "run ok")
+        past = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
+        store.update_job(valid_job.id, next_run_at=past)
+
+        # Inject a job with a malformed cron expression directly into jobs.json
+        payload = json.loads(jobs_file.read_text(encoding="utf-8"))
+        payload["jobs"].insert(
+            0,
+            {
+                "id": "cron-corrupt",
+                "name": "corrupt-job",
+                "schedule": "not a cron expr",
+                "prompt": "should fail safely",
+                "enabled": True,
+                "delivery_target": "local",
+                "next_run_at": past,
+            },
+        )
+        jobs_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        delivered: list[tuple[str, str]] = []
+        ran: list[str] = []
+
+        async def runner(job: CronJob) -> str:
+            ran.append(job.id)
+            return f"ok:{job.id}"
+
+        scheduler = CronScheduler(
+            store,
+            tmp_path / ".tick.lock",
+            runner,
+            _RecordingDeliverer(delivered),
+        )
+        results = await scheduler.tick()
+        assert [r.job_id for r in results] == ["cron-corrupt", valid_job.id]
+        assert results[0].success is False
+        assert "invalid cron schedule" in (results[0].error or "").lower()
+        assert results[1].success is True
+        assert ran == [valid_job.id]
+        assert any(target == "local" and "ok:" in msg for target, msg in delivered)
+
+    asyncio.run(_run())

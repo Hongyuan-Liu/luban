@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -38,7 +39,7 @@ from deepagents_hermes.runtime.events import (
 from deepagents_hermes.security import ApprovalPolicy
 from deepagents_hermes.storage import SessionArchive
 
-_SYNTHETIC_HUMAN_SOURCES = frozenset({"pinned_skill", "learning_nudge", "summarization"})
+logger = logging.getLogger(__name__)
 
 _RESTORABLE_CHANNELS: tuple[tuple[str, Any], ...] = (
     ("_summarization_event", None),
@@ -84,9 +85,7 @@ async def emit_event(on_event: EventCallback | None, event: RuntimeEvent) -> Non
 
 
 def _is_user_human_message(msg: AnyMessage) -> bool:
-    if not isinstance(msg, HumanMessage):
-        return False
-    return msg.additional_kwargs.get("lc_source") not in _SYNTHETIC_HUMAN_SOURCES
+    return isinstance(msg, HumanMessage) and not msg.additional_kwargs.get("lc_source")
 
 
 def _resolve_event_cutoff(messages: list[AnyMessage], event: Mapping[str, Any]) -> int:
@@ -354,6 +353,11 @@ async def compress_thread_on_graph(
     """Generate a summary, write `_summarization_event`, and split archive lineage."""
     run_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     state = await graph.aget_state(run_cfg)
+    if state.interrupts:
+        return (
+            "Cannot compress while a tool approval interrupt is pending. "
+            "Resolve the pending approval or run /undo first."
+        )
     values = state.values if isinstance(state.values, Mapping) else {}
     messages = list(values.get("messages") or [])
     if not messages:
@@ -366,22 +370,30 @@ async def compress_thread_on_graph(
         return "Thread is already compressed (no new messages since last compression)."
 
     before_tokens = count_tokens_approximately(effective)
-    model = model_override if model_override is not None else create_chat_model(config.model)
-    transcript = _format_transcript_for_summary(effective)
-    response = await model.ainvoke(
-        [
-            SystemMessage(
-                content=(
-                    "Summarize the conversation concisely, preserving key user goals, "
-                    "decisions, file paths, commands, and pending tasks."
-                )
-            ),
-            HumanMessage(content=f"Conversation to compress:\n\n{transcript}"),
-        ]
-    )
-    summary_text = extract_text(getattr(response, "content", "")).strip() or _fallback_summary(
-        effective
-    )
+    summary_text = ""
+    try:
+        model = model_override if model_override is not None else create_chat_model(config.model)
+        transcript = _format_transcript_for_summary(effective)
+        response = await model.ainvoke(
+            [
+                SystemMessage(
+                    content=(
+                        "Summarize the conversation concisely, preserving key user goals, "
+                        "decisions, file paths, commands, and pending tasks."
+                    )
+                ),
+                HumanMessage(content=f"Conversation to compress:\n\n{transcript}"),
+            ]
+        )
+        summary_text = extract_text(getattr(response, "content", "")).strip()
+    except Exception as exc:  # noqa: BLE001 - fall back to deterministic summary on model error
+        logger.warning(
+            "Compression model call failed for thread %s; using fallback summary: %s",
+            thread_id,
+            exc,
+        )
+    if not summary_text:
+        summary_text = _fallback_summary(effective)
 
     cutoff_index = len(messages)
     summary_message = HumanMessage(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -24,7 +25,10 @@ from deepagents_hermes.gateway.protocol import IncomingMessage, OutgoingMessage
 from deepagents_hermes.runtime import AgentSessionRuntime, ApprovalHandler, EventCallback
 from deepagents_hermes.storage import SessionArchive
 
+logger = logging.getLogger(__name__)
+
 _STOP_CMD_RE = re.compile(r"^/stop(?:\s+.*)?$", re.IGNORECASE)
+_GATEWAY_DISABLED_CMD_RE = re.compile(r"^/(model|personality)(?:\s+.*)?$", re.IGNORECASE)
 
 
 class WebhookRuntimeNotConfiguredError(RuntimeError):
@@ -105,11 +109,9 @@ def _route_key(platform: str, chat_id: str) -> str:
 
 
 def _is_webhook_message(message: IncomingMessage, *, use_webhook: bool) -> bool:
-    if use_webhook:
+    if use_webhook or message.is_webhook:
         return True
-    if message.platform == "webhook" or message.platform.startswith("webhook:"):
-        return True
-    return bool(message.metadata.get("webhook"))
+    return message.platform == "webhook" or message.platform.startswith("webhook:")
 
 
 class SessionRouter:
@@ -259,7 +261,33 @@ class SessionRouter:
             pinned_skills: list[str] | None = None
 
             if not is_webhook and stripped.startswith("/"):
-                cmd_res = await target_runtime.handle_slash_command(thread_id, message.text)
+                if (shared_cmd_match := _GATEWAY_DISABLED_CMD_RE.match(stripped)) is not None:
+                    cmd_name = shared_cmd_match.group(1).lower()
+                    return OutgoingMessage(
+                        platform=message.platform,
+                        chat_id=message.chat_id,
+                        text=(
+                            f"/{cmd_name} is disabled on shared gateway sessions "
+                            "to prevent cross-chat state mutation."
+                        ),
+                        metadata={"thread_id": thread_id, "error": True},
+                    )
+                try:
+                    cmd_res = await target_runtime.handle_slash_command(thread_id, message.text)
+                except Exception as exc:  # noqa: BLE001 - return clean message instead of HTTP 500
+                    logger.warning(
+                        "Slash command failed on %s:%s (thread=%s): %s",
+                        message.platform,
+                        message.chat_id,
+                        thread_id,
+                        exc,
+                    )
+                    return OutgoingMessage(
+                        platform=message.platform,
+                        chat_id=message.chat_id,
+                        text=f"Command failed: {exc}",
+                        metadata={"thread_id": thread_id, "error": True},
+                    )
                 if cmd_res.handled:
                     if cmd_res.new_thread_id is not None:
                         self._set_thread(message.platform, message.chat_id, cmd_res.new_thread_id)

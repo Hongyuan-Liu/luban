@@ -14,6 +14,7 @@ from deepagents_hermes.cli.commands import (
     CliContext,
     apply_env_secrets,
     get_cli_context,
+    open_mcp_tools,
     with_model_override,
 )
 from deepagents_hermes.cli.commands.config_cmd import config_group
@@ -39,6 +40,7 @@ from deepagents_hermes.runtime import (
     TurnError,
 )
 from deepagents_hermes.storage import open_checkpointer
+from deepagents_hermes.tools import MCPLoader
 
 
 @click.group(invoke_without_command=True)
@@ -145,7 +147,10 @@ async def _run_oneshot(
                 streamed = False
             click.echo(f"[error] {event.error}", err=True)
 
-    async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+    async with (
+        open_checkpointer(paths.checkpoints_db) as checkpointer,
+        open_mcp_tools(config, loader_cls=MCPLoader) as mcp_tools,
+    ):
         runtime = AgentSessionRuntime(
             config,
             paths,
@@ -154,6 +159,7 @@ async def _run_oneshot(
             cron_store=cron_store,
             source="cli",
             approval_mode_override=approval_override,
+            extra_tools=mcp_tools,
             personality=personality,
         )
         try:

@@ -8,18 +8,20 @@ from pathlib import Path
 
 import click
 
-from deepagents_hermes.cli.commands import apply_env_secrets, get_cli_context
+from deepagents_hermes.cli.commands import apply_env_secrets, get_cli_context, open_mcp_tools
 from deepagents_hermes.config import HermesConfig, HermesPaths, load_config, setup_logging
 from deepagents_hermes.cron import CronScheduler, CronStore, build_cron_runner
 from deepagents_hermes.gateway import (
     ChannelAdapter,
     GatewayHost,
+    GatewayRuntimes,
     HttpWebhookAdapter,
     SessionRouter,
     TelegramAdapter,
     build_gateway_runtimes,
 )
 from deepagents_hermes.storage import SessionArchive, open_checkpointer
+from deepagents_hermes.tools import MCPLoader
 
 
 async def start_gateway_host(
@@ -50,18 +52,23 @@ async def start_gateway_host(
             )
         telegram_adapter = TelegramAdapter(telegram_token)
 
-    async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+    async with (
+        open_checkpointer(paths.checkpoints_db) as checkpointer,
+        open_mcp_tools(config, loader_cls=MCPLoader) as mcp_tools,
+    ):
         archive = SessionArchive(paths.archive_db)
         cron_store = CronStore(paths.cron_jobs_file, paths.cron_outputs_dir)
-        runtimes = build_gateway_runtimes(
-            config,
-            paths,
-            workspace_dir,
-            checkpointer,
-            session_archive=archive,
-            cron_store=cron_store,
-        )
+        runtimes: GatewayRuntimes | None = None
         try:
+            runtimes = build_gateway_runtimes(
+                config,
+                paths,
+                workspace_dir,
+                checkpointer,
+                session_archive=archive,
+                cron_store=cron_store,
+                extra_tools=mcp_tools,
+            )
             router = SessionRouter(
                 paths.gateway_routes_file,
                 runtimes.runtime,
@@ -99,7 +106,8 @@ async def start_gateway_host(
             gateway_host = GatewayHost(router, adapters, cron_scheduler=cron_scheduler)
             await gateway_host.serve_forever(stop_event=stop_event)
         finally:
-            runtimes.close()
+            if runtimes is not None:
+                runtimes.close()
             archive.close()
 
 
