@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from deepagents import create_deep_agent
 from deepagents.backends.composite import CompositeBackend
+from deepagents.backends.filesystem import FilesystemBackend
+from langchain_core._api import LangChainBetaWarning
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
@@ -16,6 +19,7 @@ from deepagents_hermes.agent import (
     HermesAgentBundle,
     ModelFactory,
     build_default_subagents,
+    build_general_purpose_subagent,
     build_hermes_agent,
     build_hermes_backend,
     create_chat_model,
@@ -29,6 +33,8 @@ from deepagents_hermes.config import (
     resolve_paths,
 )
 from deepagents_hermes.memory import CuratedMemoryStore
+from deepagents_hermes.middleware import CommandDenyMiddleware
+from deepagents_hermes.security import ApprovalPolicy
 from deepagents_hermes.skills import SkillManager
 from deepagents_hermes.storage import SessionArchive, open_checkpointer
 from deepagents_hermes.tools import ToolContext
@@ -607,3 +613,307 @@ def test_agent_models_fallbacks_and_subagents(
     sys_text = str(skills_llm.recorded_calls[0][0].content)
     assert "custom-extra" in sys_text
     assert "skill-creator" not in sys_text
+
+
+def test_e2e_general_purpose_subagent_enforces_deny_dangerous(tmp_path: Path) -> None:
+    paths = resolve_paths(base_dir=tmp_path / "home")
+    paths.ensure_dirs()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    tmpdir = ws / "tmpdir"
+    tmpdir.mkdir()
+    (tmpdir / "keep.txt").write_text("safe", encoding="utf-8")
+
+    # Shared fake LLM serves parent (call 0, 3) and general-purpose subagent (call 1, 2).
+    fake_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "task1",
+                        "name": "task",
+                        "args": {
+                            "description": "Attempt to delete tmpdir via execute",
+                            "subagent_type": "general-purpose",
+                        },
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "gp_exec1",
+                        "name": "execute",
+                        "args": {"command": "rm -rf tmpdir"},
+                    }
+                ],
+            ),
+            AIMessage(content="Subagent execute was denied by policy."),
+            AIMessage(content="Reported subagent denial."),
+        ]
+    )
+
+    async def _run() -> dict[str, Any]:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            bundle = build_hermes_agent(
+                HermesConfig(security=SecurityConfig(approval_mode="deny_dangerous")),
+                paths,
+                workspace_dir=ws,
+                checkpointer=checkpointer,
+                model=fake_llm,
+            )
+            try:
+                cfg = {"configurable": {"thread_id": "gp-deny"}}
+                res = await bundle.graph.ainvoke(
+                    {"messages": [HumanMessage(content="Delegate dangerous shell")]},
+                    config=cfg,
+                )
+                st = await bundle.graph.aget_state(cfg)
+                assert st.interrupts == ()
+                return res
+            finally:
+                bundle.session_archive.close()
+
+    res = asyncio.run(_run())
+
+    assert tmpdir.exists()
+    assert len(fake_llm.recorded_calls) == 4
+    gp_second_call = fake_llm.recorded_calls[2]
+    gp_tool_msgs = [m for m in gp_second_call if isinstance(m, ToolMessage)]
+    assert len(gp_tool_msgs) == 1
+    assert "denied" in str(gp_tool_msgs[0].content).lower()
+    parent_tool_msgs = [m for m in res["messages"] if isinstance(m, ToolMessage)]
+    assert "denied" in str(parent_tool_msgs[0].content).lower()
+
+    # Also confirm general-purpose subagent respects read_only_backend=True (via build_hermes_agent + isolated toolset)
+    ro_parent_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "task_ro",
+                        "name": "task",
+                        "args": {
+                            "description": "Inspect workspace only",
+                            "subagent_type": "general-purpose",
+                        },
+                    }
+                ],
+            ),
+            AIMessage(content="Inspected safely."),
+            AIMessage(content="Main finished."),
+        ]
+    )
+
+    async def _run_ro_gp() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            ro_bundle = build_hermes_agent(
+                HermesConfig(),
+                paths,
+                workspace_dir=ws,
+                checkpointer=checkpointer,
+                model=ro_parent_llm,
+                read_only_backend=True,
+            )
+            try:
+                await ro_bundle.graph.ainvoke(
+                    {"messages": [HumanMessage(content="Inspect safely")]},
+                    config={"configurable": {"thread_id": "gp-ro"}},
+                )
+            finally:
+                ro_bundle.session_archive.close()
+
+    asyncio.run(_run_ro_gp())
+    assert "execute" not in ro_parent_llm.bound_tool_names
+
+    # Verify build_general_purpose_subagent with read_only_backend=True omits write_file/edit_file/execute
+    gp_ro_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Read-only GP.")])
+    parent_ro_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "task_ro_direct",
+                        "name": "task",
+                        "args": {
+                            "description": "Inspect only",
+                            "subagent_type": "general-purpose",
+                        },
+                    }
+                ],
+            ),
+            AIMessage(content="Done."),
+        ]
+    )
+    ro_backend, ro_perms = build_hermes_backend(ws, paths, read_only=True)
+    gp_ro_spec = build_general_purpose_subagent(
+        model=gp_ro_llm,
+        backend=ro_backend,
+        skill_sources=["/builtin-skills/", "/skills/"],
+        approval_policy=ApprovalPolicy(SecurityConfig(approval_mode="deny_dangerous"), paths=paths),
+        read_only_backend=True,
+    )
+    gp_ro_graph = create_deep_agent(
+        model=parent_ro_llm,
+        backend=ro_backend,
+        permissions=ro_perms,
+        subagents=[gp_ro_spec],
+    )
+    gp_ro_graph.invoke({"messages": [HumanMessage(content="Inspect")]})
+    assert gp_ro_llm.bound_tool_names == {"glob", "grep", "ls", "read_file"}
+
+
+def test_e2e_subagent_read_only_researcher_without_backend_and_fork_worker_policy(
+    tmp_path: Path,
+) -> None:
+    paths = resolve_paths(base_dir=tmp_path / "home")
+    paths.ensure_dirs()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "notes.txt").write_text("workspace-secret-notes", encoding="utf-8")
+    tmpdir = ws / "tmpdir"
+    tmpdir.mkdir()
+
+    store = CuratedMemoryStore(paths.memories_dir)
+    sm = SkillManager(paths.skills_dir)
+    archive = SessionArchive(paths.archive_db)
+    deny_policy = ApprovalPolicy(SecurityConfig(approval_mode="deny_dangerous"), paths=paths)
+    prompt_policy = ApprovalPolicy(SecurityConfig(approval_mode="prompt"), paths=paths)
+
+    try:
+        ctx = ToolContext(
+            config=HermesConfig(),
+            memory_store=store,
+            skill_manager=sm,
+            session_archive=archive,
+        )
+        # Verify backend=None still attaches read-only FilesystemMiddleware on researcher
+        researcher_llm = ScriptedFakeChatModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "r1", "name": "read_file", "args": {"file_path": "/notes.txt"}}
+                    ],
+                ),
+                AIMessage(content="Read notes."),
+            ]
+        )
+        subs_no_backend = build_default_subagents(
+            ctx,
+            model=researcher_llm,
+            backend=None,
+            approval_policy=deny_policy,
+            enable_fork_worker=True,
+        )
+        researcher_spec = subs_no_backend[0]
+        assert researcher_spec["name"] == "researcher"
+        assert "middleware" in researcher_spec
+        fs_mw = researcher_spec["middleware"][0]
+        assert fs_mw.name == "FilesystemMiddleware"
+        assert {t.name for t in fs_mw.tools} == {"ls", "read_file", "glob", "grep"}  # type: ignore[attr-defined]
+
+        # Worker inherits CommandDenyMiddleware in deny_dangerous mode, and interrupt_on in prompt mode
+        worker_spec = subs_no_backend[1]
+        assert worker_spec["name"] == "worker"
+        assert any(isinstance(m, CommandDenyMiddleware) for m in worker_spec.get("middleware", []))
+        prompt_subs = build_default_subagents(
+            ctx, model=researcher_llm, approval_policy=prompt_policy, enable_fork_worker=True
+        )
+        assert prompt_subs[1].get("interrupt_on") is not None
+
+        # Compile create_deep_agent using backend=None subagents and verify researcher reads /notes.txt
+        main_llm = ScriptedFakeChatModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_res",
+                            "name": "task",
+                            "args": {
+                                "description": "Read /notes.txt",
+                                "subagent_type": "researcher",
+                            },
+                        }
+                    ],
+                ),
+                AIMessage(content="Researcher completed."),
+            ]
+        )
+        composite = CompositeBackend(
+            default=FilesystemBackend(root_dir=ws, virtual_mode=True),
+            routes={},
+        )
+        graph = create_deep_agent(
+            model=main_llm,
+            backend=composite,
+            subagents=[researcher_spec],
+        )
+        graph.invoke({"messages": [HumanMessage(content="Inspect notes")]})
+        assert researcher_llm.bound_tool_names == {
+            "glob",
+            "grep",
+            "ls",
+            "read_file",
+            "session_search",
+        }
+        assert any(
+            "workspace-secret-notes" in str(m.content) for m in researcher_llm.recorded_calls[1]
+        )
+
+        # Verify fork worker blocks dangerous execute in deny_dangerous mode
+        fork_llm = ScriptedFakeChatModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "call_wk",
+                            "name": "task",
+                            "args": {
+                                "description": "Delete tmpdir",
+                                "subagent_type": "worker",
+                            },
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "wk_exec",
+                            "name": "execute",
+                            "args": {"command": "rm -rf tmpdir"},
+                        }
+                    ],
+                ),
+                AIMessage(content="Worker denied."),
+                AIMessage(content="Done."),
+            ]
+        )
+        rw_backend, _ = build_hermes_backend(ws, paths, read_only=False)
+        fork_subs = build_default_subagents(
+            ctx,
+            model=fork_llm,
+            backend=rw_backend,
+            approval_policy=deny_policy,
+            enable_fork_worker=True,
+        )
+        with pytest.warns(LangChainBetaWarning):
+            fork_graph = create_deep_agent(
+                model=fork_llm,
+                backend=rw_backend,
+                subagents=[fork_subs[1]],
+            )
+        fork_graph.invoke({"messages": [HumanMessage(content="Run worker")]})
+        assert tmpdir.exists()
+        wk_tool_msgs = [m for m in fork_llm.recorded_calls[2] if isinstance(m, ToolMessage)]
+        assert len(wk_tool_msgs) == 1
+        assert "denied" in str(wk_tool_msgs[0].content).lower()
+    finally:
+        archive.close()

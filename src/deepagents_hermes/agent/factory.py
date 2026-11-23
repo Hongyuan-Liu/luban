@@ -17,7 +17,10 @@ from langgraph.types import Checkpointer
 
 from deepagents_hermes.agent.backend import build_hermes_backend, mount_extra_skill_dirs
 from deepagents_hermes.agent.models import create_chat_model, unwrap_chat_model
-from deepagents_hermes.agent.subagents import build_default_subagents
+from deepagents_hermes.agent.subagents import (
+    build_default_subagents,
+    build_general_purpose_subagent,
+)
 from deepagents_hermes.config import HermesConfig, HermesPaths
 from deepagents_hermes.memory import CuratedMemoryStore
 from deepagents_hermes.middleware import (
@@ -121,12 +124,24 @@ def build_hermes_agent(
         enabled_toolsets=enabled_toolsets,
         extra_tools=extra_tools,
     )
-    subagents = build_default_subagents(
-        tool_ctx,
-        model=active_model,
-        backend=backend,
-        enabled_toolsets=enabled_toolsets,
-    )
+    subagents = [
+        build_general_purpose_subagent(
+            model=active_model,
+            backend=backend,
+            skill_sources=skill_sources,
+            approval_policy=approval_policy,
+            disabled_skills=config.skills.disabled,
+            read_only_backend=read_only_backend,
+            fallback_models=fallback_models,
+        ),
+        *build_default_subagents(
+            tool_ctx,
+            model=active_model,
+            backend=backend,
+            enabled_toolsets=enabled_toolsets,
+            approval_policy=approval_policy,
+        ),
+    ]
 
     resolved_personality = personality if personality is not None else config.context.personality
     middlewares: list[AgentMiddleware[Any, Any, Any]] = [
