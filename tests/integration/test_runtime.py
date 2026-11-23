@@ -509,3 +509,193 @@ def test_runtime_streaming_commands_model_personality_read_only_and_cancel(
             archive.close()
 
     asyncio.run(_run())
+
+
+def test_runtime_hitl_batched_mixed_approve_session_and_reject(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+    (ws / "batch-a").mkdir()
+    (ws / "batch-b").mkdir()
+    (ws / "batch-b" / "keep.txt").write_text("safe", encoding="utf-8")
+
+    llm = ScriptedFakeChatModel(
+        responses=[
+            # Distinct batched dangerous commands: #1 approve_session, #2 reject.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "d1", "name": "execute", "args": {"command": "rm -rf batch-a"}},
+                    {"id": "d2", "name": "execute", "args": {"command": "rm -rf batch-b"}},
+                ],
+            ),
+            AIMessage(content="Distinct batch handled."),
+            # Subsequent turn re-uses batch-a -> must auto-approve without re-interrupting.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "d3", "name": "execute", "args": {"command": "rm -rf batch-a"}},
+                ],
+            ),
+            AIMessage(content="Re-used batch-a auto-approved."),
+            # Identical batched dangerous commands: #1 approve_session, #2 reject.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "s1", "name": "execute", "args": {"command": "rm -rf batch-same"}},
+                    {"id": "s2", "name": "execute", "args": {"command": "rm -rf batch-same"}},
+                ],
+            ),
+            AIMessage(content="Identical batch handled."),
+            # Subsequent turn re-uses batch-same -> must auto-approve without re-interrupting.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "s3", "name": "execute", "args": {"command": "rm -rf batch-same"}},
+                ],
+            ),
+            AIMessage(content="Re-used batch-same auto-approved."),
+        ]
+    )
+
+    distinct_calls: list[ApprovalRequired] = []
+    same_calls: list[ApprovalRequired] = []
+    distinct_events: list[RuntimeEvent] = []
+    same_events: list[RuntimeEvent] = []
+
+    async def distinct_handler(req: ApprovalRequired) -> ApprovalDecision:
+        distinct_calls.append(req)
+        if req.action_index == 0:
+            return ApprovalDecision(decision="approve_session")
+        return ApprovalDecision(decision="reject", reason="Do not touch batch-b")
+
+    async def same_handler(req: ApprovalRequired) -> ApprovalDecision:
+        same_calls.append(req)
+        if req.action_index == 0:
+            return ApprovalDecision(decision="approve_session")
+        return ApprovalDecision(decision="reject", reason="Reject second identical call")
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                res_d1 = await runtime.run_turn(
+                    "t-distinct",
+                    "run distinct batch",
+                    on_event=distinct_events.append,
+                    approval_handler=distinct_handler,
+                )
+                assert res_d1.final_text == "Distinct batch handled."
+                assert not (ws / "batch-a").exists()
+                assert (ws / "batch-b").exists()
+                d_results = {
+                    e.call_id: e.content for e in distinct_events if isinstance(e, ToolCallResult)
+                }
+                assert "Command succeeded" in d_results["d1"]
+                assert "Do not touch batch-b" in d_results["d2"]
+
+                res_d2 = await runtime.run_turn(
+                    "t-distinct",
+                    "run batch-a again",
+                    approval_handler=distinct_handler,
+                )
+                assert res_d2.final_text == "Re-used batch-a auto-approved."
+                assert len(distinct_calls) == 2
+
+                res_s1 = await runtime.run_turn(
+                    "t-same",
+                    "run identical batch",
+                    on_event=same_events.append,
+                    approval_handler=same_handler,
+                )
+                assert res_s1.final_text == "Identical batch handled."
+                s_results = {
+                    e.call_id: e.content for e in same_events if isinstance(e, ToolCallResult)
+                }
+                assert "Command succeeded" in s_results["s1"]
+                assert "Reject second identical call" in s_results["s2"]
+
+                res_s2 = await runtime.run_turn(
+                    "t-same",
+                    "run batch-same again",
+                    approval_handler=same_handler,
+                )
+                assert res_s2.final_text == "Re-used batch-same auto-approved."
+                assert len(same_calls) == 2
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_undo_recovers_from_hitl_interrupt_and_clears_next_tasks(
+    tmp_path: Path,
+) -> None:
+    paths, ws = _make_env(tmp_path)
+    keepdir = ws / "keepdir"
+    keepdir.mkdir()
+    (keepdir / "data.txt").write_text("important", encoding="utf-8")
+
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Safe reply."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "e-int", "name": "execute", "args": {"command": "rm -rf keepdir"}}
+                ],
+            ),
+            AIMessage(content="Follow-up reply."),
+        ]
+    )
+
+    async def cancelling_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        raise asyncio.CancelledError
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                await runtime.run_turn("t-int", "safe turn")
+                with pytest.raises(asyncio.CancelledError):
+                    await runtime.run_turn(
+                        "t-int",
+                        "danger turn",
+                        approval_handler=cancelling_handler,
+                    )
+
+                cfg = {"configurable": {"thread_id": "t-int"}}
+                interrupted = await runtime.bundle.graph.aget_state(cfg)
+                assert interrupted.next != ()
+                assert len(interrupted.interrupts) == 1
+
+                undo_msg = await runtime.undo_last_turn("t-int")
+                assert "undid" in undo_msg.lower()
+
+                post_undo = await runtime.bundle.graph.aget_state(cfg)
+                assert post_undo.next == ()
+                assert post_undo.interrupts == ()
+                assert [m.content for m in post_undo.values["messages"]] == [
+                    "safe turn",
+                    "Safe reply.",
+                ]
+                assert keepdir.exists()
+
+                follow_up = await runtime.run_turn("t-int", "follow-up")
+                assert follow_up.final_text == "Follow-up reply."
+                assert keepdir.exists()
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())

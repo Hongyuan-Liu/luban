@@ -6,7 +6,8 @@ import inspect
 import json
 import uuid
 from collections.abc import Mapping, Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from deepagents.middleware.summarization import SummarizationEvent
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -19,6 +20,7 @@ from langchain_core.messages import (
 )
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
+from langgraph.graph import END
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, Interrupt, Overwrite
@@ -131,10 +133,42 @@ def _fallback_summary(messages: Sequence[AnyMessage]) -> str:
     return " | ".join(snippets[-6:]) if snippets else "Previous conversation condensed."
 
 
-async def _decide_hitl_payload(
+@dataclass(frozen=True, slots=True)
+class PendingApproval:
+    """Deferred allowlist update applied after `HumanInTheLoopMiddleware` finishes resume."""
+
+    kind: Literal["session", "permanent"]
+    command: str
+
+
+async def apply_pending_approvals(
     approval_policy: ApprovalPolicy,
+    pending_approvals: list[PendingApproval],
     thread_id: str,
+    *,
+    on_event: EventCallback | None,
+) -> None:
+    """Apply deferred session/permanent approvals after HITL resume validation."""
+    if not pending_approvals:
+        return
+    batch = list(pending_approvals)
+    pending_approvals.clear()
+    for item in batch:
+        if item.kind == "session":
+            approval_policy.approve_for_session(item.command, session_id=thread_id)
+            await emit_event(
+                on_event, StatusNotice(message=f"Approved for session: {item.command}")
+            )
+        else:
+            approval_policy.approve_permanently(item.command)
+            await emit_event(
+                on_event, StatusNotice(message=f"Approved permanently: {item.command}")
+            )
+
+
+async def _decide_hitl_payload(
     hitl_payload: Mapping[str, Any],
+    pending_approvals: list[PendingApproval],
     *,
     on_event: EventCallback | None,
     approval_handler: ApprovalHandler | None,
@@ -170,13 +204,11 @@ async def _decide_hitl_payload(
             decisions.append({"type": "approve"})
         elif decision.decision == "approve_session":
             if isinstance(raw_cmd, str) and raw_cmd.strip():
-                approval_policy.approve_for_session(raw_cmd, session_id=thread_id)
-                await emit_event(on_event, StatusNotice(message=f"Approved for session: {raw_cmd}"))
+                pending_approvals.append(PendingApproval(kind="session", command=raw_cmd))
             decisions.append({"type": "approve"})
         elif decision.decision == "approve_permanent":
             if isinstance(raw_cmd, str) and raw_cmd.strip():
-                approval_policy.approve_permanently(raw_cmd)
-                await emit_event(on_event, StatusNotice(message=f"Approved permanently: {raw_cmd}"))
+                pending_approvals.append(PendingApproval(kind="permanent", command=raw_cmd))
             decisions.append({"type": "approve"})
         elif decision.decision == "edit":
             if decision.edited_command is None:
@@ -200,36 +232,44 @@ async def _decide_hitl_payload(
 
 
 async def resolve_hitl_interrupts(
-    approval_policy: ApprovalPolicy,
-    thread_id: str,
     interrupts: tuple[Interrupt, ...],
     *,
     on_event: EventCallback | None,
     approval_handler: ApprovalHandler | None,
-) -> Command[Any]:
-    """Translate pending LangGraph `Interrupt` payloads into a `Command(resume=...)`."""
+) -> tuple[Command[Any], list[PendingApproval]]:
+    """Translate pending `Interrupt` payloads into `Command(resume=...)` and deferred approvals."""
+    pending_approvals: list[PendingApproval] = []
     if len(interrupts) == 1:
         payload = interrupts[0].value if isinstance(interrupts[0].value, Mapping) else {}
         decision_payload = await _decide_hitl_payload(
-            approval_policy,
-            thread_id,
             payload,
+            pending_approvals,
             on_event=on_event,
             approval_handler=approval_handler,
         )
-        return Command(resume=decision_payload)
+        return Command(resume=decision_payload), pending_approvals
 
     resume_map: dict[str, Any] = {}
     for intr in interrupts:
         payload = intr.value if isinstance(intr.value, Mapping) else {}
         resume_map[intr.id] = await _decide_hitl_payload(
-            approval_policy,
-            thread_id,
             payload,
+            pending_approvals,
             on_event=on_event,
             approval_handler=approval_handler,
         )
-    return Command(resume=resume_map)
+    return Command(resume=resume_map), pending_approvals
+
+
+def _resolve_terminal_node(graph: CompiledStateGraph[Any, Any, Any, Any]) -> str | None:
+    builder = getattr(graph, "builder", None)
+    edges = getattr(builder, "edges", None)
+    if not edges:
+        return None
+    candidates = sorted(
+        str(src) for src, dst in edges if dst == END and src != END and str(src) in graph.nodes
+    )
+    return candidates[-1] if candidates else None
 
 
 async def undo_last_turn_on_graph(
@@ -292,7 +332,12 @@ async def undo_last_turn_on_graph(
                 "active_archive_session_id"
             )
 
-    await graph.aupdate_state(config, restore_update)
+    terminal_node = _resolve_terminal_node(graph)
+    if terminal_node is not None:
+        await graph.aupdate_state(config, restore_update, as_node=terminal_node)
+    else:
+        await graph.aupdate_state(config, restore_update)
+        await graph.aupdate_state(config, None, as_node=END)
     undone_prompt = extract_text(target_msg.content)
     preview = undone_prompt if len(undone_prompt) <= 60 else f"{undone_prompt[:57]}..."
     return f"Undid last turn: {preview}", undone_prompt

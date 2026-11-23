@@ -18,6 +18,8 @@ from deepagents_hermes.agent import BUILTIN_SKILLS_DIR, HermesAgentBundle, build
 from deepagents_hermes.agent.models import unwrap_chat_model
 from deepagents_hermes.config import HermesConfig, HermesPaths
 from deepagents_hermes.runtime._state_ops import (
+    PendingApproval,
+    apply_pending_approvals,
     compress_thread_on_graph,
     emit_event,
     extract_text,
@@ -245,9 +247,11 @@ class AgentSessionRuntime:
             initial_payload["pinned_skills"] = list(pinned_skills)
 
         stream_input: Any = initial_payload
+        pending_approvals: list[PendingApproval] = []
         streamed_parts: list[str] = []
         last_ai_text = ""
         emitted_tool_calls: set[str] = set()
+        emitted_tool_results: set[str] = set()
 
         try:
             while True:
@@ -266,6 +270,19 @@ class AgentSessionRuntime:
                                 streamed_parts.append(text)
                                 await emit_event(on_event, TextDelta(text=text))
                     elif mode == "updates" and isinstance(chunk, Mapping):
+                        if pending_approvals and any(
+                            k == "HumanInTheLoopMiddleware.after_model"
+                            or k.endswith(".after_model")
+                            or k in ("tools", "model")
+                            for k in chunk
+                        ):
+                            await apply_pending_approvals(
+                                self.bundle.approval_policy,
+                                pending_approvals,
+                                thread_id,
+                                on_event=on_event,
+                            )
+
                         model_update = chunk.get("model")
                         if isinstance(model_update, Mapping):
                             for msg in model_update.get("messages") or ():
@@ -289,25 +306,37 @@ class AgentSessionRuntime:
                                 if ai_text:
                                     last_ai_text = ai_text
 
-                        tools_update = chunk.get("tools")
-                        if isinstance(tools_update, Mapping):
-                            for msg in tools_update.get("messages") or ():
-                                if isinstance(msg, ToolMessage):
-                                    await emit_event(
-                                        on_event,
-                                        ToolCallResult(
-                                            name=str(msg.name or ""),
-                                            content=extract_text(msg.content),
-                                            call_id=str(msg.tool_call_id or ""),
-                                        ),
-                                    )
+                        for node_name, node_update in chunk.items():
+                            if node_name == "model" or not isinstance(node_update, Mapping):
+                                continue
+                            for msg in node_update.get("messages") or ():
+                                if not isinstance(msg, ToolMessage):
+                                    continue
+                                result_key = str(msg.id or msg.tool_call_id or "")
+                                if result_key and result_key in emitted_tool_results:
+                                    continue
+                                if result_key:
+                                    emitted_tool_results.add(result_key)
+                                await emit_event(
+                                    on_event,
+                                    ToolCallResult(
+                                        name=str(msg.name or ""),
+                                        content=extract_text(msg.content),
+                                        call_id=str(msg.tool_call_id or ""),
+                                    ),
+                                )
 
                 state = await self.bundle.graph.aget_state(config)
                 if not state.interrupts:
+                    if pending_approvals:
+                        await apply_pending_approvals(
+                            self.bundle.approval_policy,
+                            pending_approvals,
+                            thread_id,
+                            on_event=on_event,
+                        )
                     break
-                stream_input = await resolve_hitl_interrupts(
-                    self.bundle.approval_policy,
-                    thread_id,
+                stream_input, pending_approvals = await resolve_hitl_interrupts(
                     state.interrupts,
                     on_event=on_event,
                     approval_handler=approval_handler,
