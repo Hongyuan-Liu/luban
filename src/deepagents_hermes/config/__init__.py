@@ -1,0 +1,66 @@
+"""Configuration, profile path resolution, and logging public exports."""
+
+from deepagents_hermes.config.loader import (
+    get_config_value,
+    load_config,
+    load_env_secrets,
+    redact_secrets,
+    save_config,
+    set_config_value,
+)
+from deepagents_hermes.config.logging import SecretRedactingFilter, setup_logging
+from deepagents_hermes.config.paths import (
+    DEFAULT_HOME_DIR,
+    ENV_HOME_VAR,
+    PROFILE_NAME_RE,
+    HermesPaths,
+    create_profile,
+    delete_profile,
+    list_profiles,
+    resolve_paths,
+    validate_profile_name,
+)
+from deepagents_hermes.config.schema import (
+    ContextConfig,
+    CronConfig,
+    GatewayConfig,
+    HermesConfig,
+    LearningConfig,
+    MCPServerConfig,
+    MemoryConfig,
+    ModelConfig,
+    SecurityConfig,
+    SkillsConfig,
+    ToolsetsConfig,
+)
+
+__all__ = [
+    "DEFAULT_HOME_DIR",
+    "ENV_HOME_VAR",
+    "PROFILE_NAME_RE",
+    "ContextConfig",
+    "CronConfig",
+    "GatewayConfig",
+    "HermesConfig",
+    "HermesPaths",
+    "LearningConfig",
+    "MCPServerConfig",
+    "MemoryConfig",
+    "ModelConfig",
+    "SecretRedactingFilter",
+    "SecurityConfig",
+    "SkillsConfig",
+    "ToolsetsConfig",
+    "create_profile",
+    "delete_profile",
+    "get_config_value",
+    "list_profiles",
+    "load_config",
+    "load_env_secrets",
+    "redact_secrets",
+    "resolve_paths",
+    "save_config",
+    "set_config_value",
+    "setup_logging",
+    "validate_profile_name",
+]
