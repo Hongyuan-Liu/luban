@@ -410,6 +410,35 @@ class SessionArchive:
             ).fetchall()
             return [row_to_session(row) for row in rows]
 
+    def get_session_transcript(
+        self, session_id: str
+    ) -> tuple[ArchivedSession, list[ArchivedMessage]] | None:
+        """Return `(session, messages)` by exact ID or unique prefix, or `None` if absent."""
+        cleaned = session_id.strip()
+        if not cleaned:
+            return None
+        with self._lock:
+            session = self._get_session_locked(cleaned)
+            if session is None:
+                escaped = (
+                    cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                )
+                rows = self._conn.execute(
+                    f"""
+                    {SESSION_SELECT_SQL}
+                    WHERE s.session_id LIKE ? ESCAPE '\\'
+                    ORDER BY s.started_at DESC, s.rowid DESC
+                    LIMIT 2
+                    """,
+                    (escaped,),
+                ).fetchall()
+                if len(rows) == 1:
+                    session = row_to_session(rows[0])
+            if session is None:
+                return None
+            messages = self._get_session_messages_locked(session.session_id)
+            return session, messages
+
     def close(self) -> None:
         """Close the underlying SQLite connection (idempotent)."""
         with self._lock:

@@ -10,7 +10,7 @@ from deepagents_hermes.agent import BUILTIN_SKILLS_DIR
 from deepagents_hermes.cli.commands import get_cli_context
 from deepagents_hermes.config import HermesConfig, HermesPaths, load_config
 from deepagents_hermes.skills import SkillManager
-from deepagents_hermes.storage import ArchivedMessage, ArchivedSession, SessionArchive
+from deepagents_hermes.storage import SessionArchive
 from deepagents_hermes.tools import build_default_registry
 
 
@@ -165,23 +165,13 @@ def sessions_show(ctx: click.Context, session_id: str) -> None:
     paths = get_cli_context(ctx).paths
     archive = SessionArchive(paths.archive_db)
     try:
-        session: ArchivedSession | None
-        messages: list[ArchivedMessage]
-        with archive._lock:
-            session = archive._get_session_locked(session_id)
-            if session is None:
-                candidates = [
-                    s
-                    for s in archive.browse_sessions(limit=500, include_cron=True)
-                    if s.session_id.startswith(session_id)
-                ]
-                if len(candidates) == 1:
-                    session = candidates[0]
-            if session is None:
-                raise click.ClickException(f"Session {session_id!r} not found.")
-            messages = archive._get_session_messages_locked(session.session_id)
+        transcript = archive.get_session_transcript(session_id)
     finally:
         archive.close()
+
+    if transcript is None:
+        raise click.ClickException(f"Session {session_id!r} not found.")
+    session, messages = transcript
 
     click.echo(
         f"Session: {session.session_id} (thread={session.thread_id}, "

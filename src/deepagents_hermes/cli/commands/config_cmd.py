@@ -25,7 +25,7 @@ def _mask_sensitive_mapping(data: Any, *, force_mask: bool = False) -> Any:
     if isinstance(data, dict):
         masked: dict[str, Any] = {}
         for key, val in data.items():
-            lower = str(key).lower()
+            lower = str(key).lower().replace("-", "_")
             is_env_dict = lower == "env"
             is_secret_key = force_mask or (
                 not lower.endswith("_env") and any(tok in lower for tok in _SENSITIVE_KEY_TOKENS)
@@ -43,6 +43,13 @@ def _mask_sensitive_mapping(data: Any, *, force_mask: bool = False) -> Any:
                 masked[key] = val
         return masked
     return data
+
+
+def _resolve_dotted_mapping(tree: Any, dotted_key: str) -> Any:
+    current = tree
+    for part in dotted_key.split("."):
+        current = current[part]
+    return current
 
 
 def _parse_cli_value(raw_value: str) -> Any:
@@ -99,12 +106,15 @@ def config_get(ctx: click.Context, key: str) -> None:
     extra = tuple(val for val in secrets.values() if val)
 
     try:
-        value = get_config_value(cfg, key)
+        get_config_value(cfg, key)
     except KeyError as exc:
         raise click.ClickException(str(exc)) from exc
 
+    masked_tree = _mask_sensitive_mapping(cfg.model_dump(mode="json"))
+    value = _resolve_dotted_mapping(masked_tree, key)
+
     if isinstance(value, (dict, list)):
-        rendered = yaml.safe_dump(_mask_sensitive_mapping(value), sort_keys=False).rstrip()
+        rendered = yaml.safe_dump(value, sort_keys=False, allow_unicode=True).rstrip()
         click.echo(redact_secrets(rendered, extra_secrets=extra))
     elif value is None:
         click.echo("null")

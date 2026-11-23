@@ -15,7 +15,14 @@ from langchain_core.messages import AIMessage
 
 from deepagents_hermes.cli.app import cli, main
 from deepagents_hermes.cli.repl import run_repl
-from deepagents_hermes.config import HermesConfig, SecurityConfig, load_config, resolve_paths
+from deepagents_hermes.config import (
+    HermesConfig,
+    MCPServerConfig,
+    SecurityConfig,
+    load_config,
+    resolve_paths,
+    save_config,
+)
 from deepagents_hermes.skills import SkillManager
 from deepagents_hermes.storage import SessionArchive
 from tests.conftest import ScriptedFakeChatModel
@@ -47,6 +54,35 @@ def test_cli_profile_config_tools_skills_sessions_and_cron_subcommands(tmp_path:
     assert show_res.exit_code == 0
     assert "openai:gpt-4o-mini" in show_res.output
     assert "sk-proj-supersecret987654321" not in show_res.output
+
+    # `config get` must preserve parent key context so nested MCP env/headers stay masked.
+    cfg = load_config(paths)
+    cfg.mcp_servers["demo"] = MCPServerConfig(
+        command="npx",
+        env={"DEMO_KEY": "plain-env-secret-value"},
+        headers={"Authorization": "Bearer raw-header-secret", "X-Region": "us-east"},
+    )
+    save_config(paths, cfg)
+
+    get_env_dict = runner.invoke(cli, ["config", "get", "mcp_servers.demo.env"], env=env)
+    assert get_env_dict.exit_code == 0
+    assert "plain-env-secret-value" not in get_env_dict.output
+    assert "[REDACTED]" in get_env_dict.output
+
+    get_env_leaf = runner.invoke(cli, ["config", "get", "mcp_servers.demo.env.DEMO_KEY"], env=env)
+    assert get_env_leaf.exit_code == 0
+    assert "plain-env-secret-value" not in get_env_leaf.output
+    assert "[REDACTED]" in get_env_leaf.output
+
+    get_auth = runner.invoke(
+        cli, ["config", "get", "mcp_servers.demo.headers.Authorization"], env=env
+    )
+    assert get_auth.exit_code == 0
+    assert "raw-header-secret" not in get_auth.output
+    assert "[REDACTED]" in get_auth.output
+
+    get_region = runner.invoke(cli, ["config", "get", "mcp_servers.demo.headers.X-Region"], env=env)
+    assert get_region.exit_code == 0 and "us-east" in get_region.output
 
     assert (
         runner.invoke(cli, ["profile", "create", "study", "--clone", "default"], env=env).exit_code
