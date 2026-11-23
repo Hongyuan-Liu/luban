@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -69,16 +70,21 @@ def _extract_session_id(runtime: Any) -> str:
     return ""
 
 
+_SHELL_CONTROL_RE = re.compile(r"&&|\|\||[;|&`\n]|\$\(|<\(|>\(")
+
+
 def _matches_patterns(command: str, normalized: str, patterns: Sequence[str]) -> bool:
     stripped = command.strip()
+    stripped_ops = _SHELL_CONTROL_RE.findall(stripped)
+    normalized_ops = _SHELL_CONTROL_RE.findall(normalized)
     for pattern in patterns:
-        if (
-            stripped == pattern
-            or normalized == pattern
-            or fnmatch.fnmatchcase(stripped, pattern)
-            or fnmatch.fnmatchcase(normalized, pattern)
-        ):
+        if stripped == pattern or normalized == pattern:
             return True
+        if fnmatch.fnmatchcase(stripped, pattern) or fnmatch.fnmatchcase(normalized, pattern):
+            # Prevent wildcards like `*` from swallowing extra shell chaining/subshell ops.
+            pattern_ops = _SHELL_CONTROL_RE.findall(pattern)
+            if stripped_ops == pattern_ops and normalized_ops == pattern_ops:
+                return True
     return False
 
 

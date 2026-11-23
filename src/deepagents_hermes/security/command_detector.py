@@ -234,7 +234,7 @@ def normalize_command(command: str) -> str:
     """Normalize unicode, strip invisible chars, and collapse whitespace for matching."""
     text = unicodedata.normalize("NFKC", command)
     text = _INVISIBLE_CHARS_RE.sub("", text)
-    text = _LINE_CONTINUATION_RE.sub(" ", text)
+    text = _LINE_CONTINUATION_RE.sub("", text)
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
