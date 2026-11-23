@@ -18,6 +18,7 @@ from langgraph.types import Checkpointer
 from deepagents_hermes.agent.backend import build_hermes_backend, mount_extra_skill_dirs
 from deepagents_hermes.agent.models import create_chat_model, unwrap_chat_model
 from deepagents_hermes.agent.subagents import (
+    _build_read_only_fs_middleware,
     build_default_subagents,
     build_general_purpose_subagent,
 )
@@ -144,14 +145,18 @@ def build_hermes_agent(
     ]
 
     resolved_personality = personality if personality is not None else config.context.personality
-    middlewares: list[AgentMiddleware[Any, Any, Any]] = [
+    middlewares: list[AgentMiddleware[Any, Any, Any]] = []
+    if read_only_backend and enabled_toolsets is not None and "webhook_safe" in enabled_toolsets:
+        # Restrict untrusted webhook agents to read-only filesystem tools in-place.
+        middlewares.append(_build_read_only_fs_middleware(backend))
+    middlewares.append(
         HermesContextMiddleware(
             paths=paths,
             workspace_dir=workspace_dir,
             personality=resolved_personality,
             max_file_chars=config.context.max_file_chars,
-        ),
-    ]
+        )
+    )
     if config.memory.enabled:
         middlewares.append(
             HermesMemoryMiddleware(
