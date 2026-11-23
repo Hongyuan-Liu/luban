@@ -1,0 +1,197 @@
+"""Top-level `build_hermes_agent` factory assembling the DeepAgents stack."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from deepagents import create_deep_agent
+from deepagents.backends.composite import CompositeBackend
+from langchain.agents.middleware import AgentMiddleware, ModelFallbackMiddleware
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.tools import BaseTool
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Checkpointer
+
+from deepagents_hermes.agent.backend import build_hermes_backend, mount_extra_skill_dirs
+from deepagents_hermes.agent.models import create_chat_model, unwrap_chat_model
+from deepagents_hermes.agent.subagents import build_default_subagents
+from deepagents_hermes.config import HermesConfig, HermesPaths
+from deepagents_hermes.memory import CuratedMemoryStore
+from deepagents_hermes.middleware import (
+    CommandDenyMiddleware,
+    HermesContextMiddleware,
+    HermesMemoryMiddleware,
+    HermesSkillsMiddleware,
+    LearningNudgeMiddleware,
+    SessionArchiveMiddleware,
+)
+from deepagents_hermes.security import ApprovalPolicy
+from deepagents_hermes.skills import SkillManager
+from deepagents_hermes.storage import SessionArchive
+from deepagents_hermes.tools import ToolContext, build_default_registry
+
+_HERMES_BASE_SYSTEM_PROMPT = (
+    "You are Hermes, a helpful, accurate, and security-conscious coding and research assistant."
+)
+
+
+@dataclass(slots=True)
+class HermesAgentBundle:
+    """Compiled agent graph paired with its domain services and composite backend."""
+
+    graph: CompiledStateGraph[Any, Any, Any, Any]
+    backend: CompositeBackend
+    memory_store: CuratedMemoryStore
+    skill_manager: SkillManager
+    approval_policy: ApprovalPolicy
+    session_archive: SessionArchive
+
+
+def _resolve_model_label(active_model: BaseChatModel, config: HermesConfig, passed: bool) -> str:
+    if not passed:
+        return config.model.primary
+    return str(
+        getattr(active_model, "model_name", None)
+        or getattr(active_model, "model", None)
+        or config.model.primary
+    )
+
+
+def build_hermes_agent(
+    config: HermesConfig,
+    paths: HermesPaths,
+    *,
+    workspace_dir: Path,
+    checkpointer: Checkpointer | None = None,
+    model: BaseChatModel | None = None,
+    session_archive: SessionArchive | None = None,
+    cron_store: Any | None = None,
+    enabled_toolsets: Sequence[str] | None = None,
+    extra_tools: Sequence[BaseTool] = (),
+    approval_mode_override: Literal["prompt", "auto_allow", "deny_dangerous"] | None = None,
+    read_only_backend: bool = False,
+    source: str = "cli",
+    personality: str | None = None,
+) -> HermesAgentBundle:
+    """Assemble a complete Hermes `CompiledStateGraph` via `deepagents.create_deep_agent()`."""
+    paths.ensure_dirs()
+
+    memory_store = CuratedMemoryStore(
+        paths.memories_dir,
+        memory_char_limit=config.memory.memory_char_limit,
+        user_char_limit=config.memory.user_char_limit,
+    )
+    skill_manager = SkillManager(
+        paths.skills_dir,
+        guard_agent_created=config.skills.guard_agent_created,
+    )
+    archive = session_archive if session_archive is not None else SessionArchive(paths.archive_db)
+
+    security_cfg = (
+        config.security
+        if approval_mode_override is None
+        else config.security.model_copy(update={"approval_mode": approval_mode_override})
+    )
+    approval_policy = ApprovalPolicy(security_cfg, paths=paths)
+
+    backend, permissions = build_hermes_backend(
+        workspace_dir,
+        paths,
+        shell_timeout=config.shell_timeout,
+        read_only=read_only_backend,
+    )
+    skill_sources = mount_extra_skill_dirs(backend, permissions, config.skills.extra_dirs)
+
+    candidate_model = model if model is not None else create_chat_model(config.model)
+    active_model, fallback_models = unwrap_chat_model(candidate_model)
+    model_label = _resolve_model_label(active_model, config, passed=model is not None)
+
+    tool_ctx = ToolContext(
+        config=config,
+        memory_store=memory_store,
+        skill_manager=skill_manager,
+        session_archive=archive,
+        cron_store=cron_store,
+    )
+    tools = build_default_registry().build_tools(
+        tool_ctx,
+        enabled_toolsets=enabled_toolsets,
+        extra_tools=extra_tools,
+    )
+    subagents = build_default_subagents(
+        tool_ctx,
+        model=active_model,
+        backend=backend,
+        enabled_toolsets=enabled_toolsets,
+    )
+
+    resolved_personality = personality if personality is not None else config.context.personality
+    middlewares: list[AgentMiddleware[Any, Any, Any]] = [
+        HermesContextMiddleware(
+            paths=paths,
+            workspace_dir=workspace_dir,
+            personality=resolved_personality,
+            max_file_chars=config.context.max_file_chars,
+        ),
+    ]
+    if config.memory.enabled:
+        middlewares.append(
+            HermesMemoryMiddleware(
+                memory_store,
+                memory_char_limit=config.memory.memory_char_limit,
+                user_char_limit=config.memory.user_char_limit,
+            )
+        )
+    middlewares.extend(
+        [
+            LearningNudgeMiddleware(
+                min_tool_calls=config.learning.nudge_min_tool_calls,
+                interval_turns=config.learning.nudge_interval_turns,
+                enabled=config.learning.enabled,
+            ),
+            SessionArchiveMiddleware(
+                archive,
+                source=source,
+                model_name=model_label,
+            ),
+        ]
+    )
+    if approval_policy.approval_mode == "deny_dangerous":
+        middlewares.append(CommandDenyMiddleware(approval_policy))
+    if fallback_models:
+        middlewares.append(ModelFallbackMiddleware(fallback_models[0], *fallback_models[1:]))
+
+    # Keep `name="SkillsMiddleware"` so create_deep_agent replaces the stock slot in-place.
+    middlewares.append(
+        HermesSkillsMiddleware(
+            backend=backend,
+            sources=skill_sources,
+            disabled_skills=config.skills.disabled,
+        )
+    )
+
+    graph = create_deep_agent(
+        model=active_model,
+        tools=tools,
+        system_prompt=_HERMES_BASE_SYSTEM_PROMPT,
+        middleware=middlewares,
+        subagents=subagents,
+        skills=skill_sources,
+        permissions=permissions,
+        backend=backend,
+        interrupt_on=approval_policy.to_interrupt_on(),
+        checkpointer=checkpointer,
+        name="hermes",
+    )
+
+    return HermesAgentBundle(
+        graph=graph,
+        backend=backend,
+        memory_store=memory_store,
+        skill_manager=skill_manager,
+        approval_policy=approval_policy,
+        session_archive=archive,
+    )
