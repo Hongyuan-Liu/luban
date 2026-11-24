@@ -52,8 +52,24 @@
 | **多 Profile 隔离 & `config.yaml`/`.env` 分离** | `hermes_constants.py` + `profiles.py` + `config.py` | `config/{paths,schema,loader,logging}.py`（独立 Profile、`--clone`、脱敏日志） | ✅ 已实现 | 严格拒绝明文密钥进 `config.yaml`，`SecretRedactingFormatter` 覆盖异常栈脱敏。 |
 | **交互式终端 REPL & 共享斜杠命令** | `cli.py`（~18k 行，Prompt Toolkit + 多行编辑 + 皮肤引擎） | `cli/repl.py` + `runtime/commands.py`（Click + 精简流式 REPL） | 🔄 不一样 | 覆盖 `/new` `/model` `/personality` `/skills` `/<skill>` `/compress` `/usage` `/undo` `/retry` `/stop` `/help` 及 `Ctrl+C` 中断（斜杠命令输出已全面中文化）；**`/undo` 基于 LangGraph Checkpointer 时间旅行**而非数组 pop；无皮肤引擎与多行编辑器。 |
 | **CLI 管理子命令** | `hermes` 数十个子命令 | `chat`/`run`/`profile`/`config`/`tools`/`skills`/`sessions`/`cron`/`gateway` | ✅ 已实现 | 覆盖核心 9 组高频子命令，去掉了 `doctor`/`claw migrate`/`portal`/`update` 等外围命令。 |
-| **Web 控制台 / 工作台 UI** | `web/`（独立 React/Vite/TypeScript 工程 + 控制台接口） | 零构建三栏 Web 工作台（[`gateway/web_ui.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/web_ui.py) + `static/{index.html,styles.css,markdown.js,app.js}`） | 🔄 不一样 | 无需 Node/npm 构建，由 FastAPI 直接托管 `GET /` 与 `/static/*`；支持左侧多会话管理与归档预览、中间 SSE 流式对话（Markdown/代码高亮/一键复制/折叠工具时间线/斜杠命令补全/`/stop`）、右侧可交互 CRUD（记忆/技能/FTS5 检索/定时任务/系统用量，全部受 Bearer 鉴权保护）及明暗主题切换。 |
+| **Web 控制台 / 工作台 UI** | `web/`（独立 React/Vite/TypeScript 工程 + 19 个页面 + ~700KB `web_server.py`） | 零构建三栏 Web 工作台（[`gateway/web_ui.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/web_ui.py) + `static/{index.html,styles.css,markdown.js,app.js}`） | 🔄 不一样 | 无需 Node/npm 构建，由 FastAPI 直接托管；覆盖对话、记忆、技能、FTS5 检索、Cron 与系统总览（细分对照见下方 1.4.1 节）。 |
 | **React Ink TUI / Electron Desktop / ACP** | `ui-tui/` + `tui_gateway/` + `apps/` + `acp_adapter/` | — | ⬜ 未实现 | B 方案非目标。 |
+
+#### 1.4.1 Web UI 细分功能对照（原版 `web/` vs 当前工作台）
+
+| Web UI 模块 | 原版 `hermes-agent/web/` | 当前 `deepagents_hermes` Web 工作台 | 状态 | 差异说明 |
+| --- | --- | --- | --- | --- |
+| **前端技术栈与构建** | React + Vite + TypeScript（`web/src/`，打包到 `hermes_cli/web_dist/`） | 纯原生零构建（`index.html` + `styles.css` + `markdown.js` + `app.js`） | 🔄 不一样 | 无 Node/npm 依赖，改完即生效，体量极轻。 |
+| **对话与多会话侧边栏** | `ChatPage` + `ChatSidebar` + `Markdown` + `SlashPopover` + `ModelPickerDialog` + `ReasoningPicker` | 左侧多会话列表 + SSE 流式对话 + Markdown/代码高亮/一键复制 + 折叠工具时间线 + `/` 命令与技能补全 + `/stop` | 🔄 不一样 | 核心对话体验齐备；不含网页端切模型/推理强度弹窗（网关共享会话为防串扰已禁用 `/model`）。 |
+| **记忆管理（`MEMORY.md` / `USER.md`）** | 通过 `FilesPage` / 配置文件或对话工具查看 | 独立**记忆**标签页：字符预算进度条 + 条目在线增/改/删（直连 `CuratedMemoryStore` 锁与扫描） | ✅ 已实现 | 针对策展记忆做了专门的表单与预算可视化。 |
+| **技能管理** | `SkillsPage` + `SkillEditorDialog`（含远端 Skills Hub） | **技能**标签页：筛选、一键填入 `/<skill>`、弹窗新建/编辑 `SKILL.md`（内置技能保存自动覆写）、删除用户技能 | 🔄 不一样 | 具备完整本地技能 CRUD，不含远端 Skills Hub 市场。 |
+| **会话归档与 FTS5 检索** | `SessionsPage`（浏览/搜索/详情/管理） | **检索**标签页 + 左侧归档预览：SQLite FTS5 全文检索与弹窗 Markdown 渲染历史对话 | ✅ 已实现 | 只读检索与回看，不含网页端删除/导出归档。 |
+| **Cron 定时任务** | `CronPage` + `ScheduleBuilder` + `AutomationBlueprints` + 手动触发/运行日志 | **定时**标签页：新建（含常用周期快捷按钮）、启停切换、删除 | 🔄 不一样 | 已具备基础 CRUD；尚未接入网页端“立即触发一次”和历史输出日志浏览。 |
+| **系统状态与用量分析** | `SystemPage` + `AnalyticsPage`（图表趋势） | **系统**标签页：累计 Token/缓存命中/工具调用统计卡片 + 模型/Toolsets/审批策略总览 | 🔄 不一样 | 以关键指标卡片展示，无时间序列图表。 |
+| **主题与国际化（i18n）** | `ThemeSwitcher`（多套主题）+ `LanguageSwitcher`（多语言） | 明暗双主题切换（Dark / Light），全中文界面 | 🔄 不一样 | 无多语言切换器与多套自定义皮肤。 |
+| **模型 / OAuth / Config / `.env` 在线编辑** | `ModelsPage` + `OAuthLoginModal` + `ConfigPage` + `EnvPage` + `ToolsetConfigDrawer` | 仅在“系统”页只读展示配置（密钥严格不暴露给前端） | ⬜ 未实现 | 需通过 CLI `config set` 或手动编辑 `config.yaml`/`.env`。 |
+| **Profile / MCP / IM 通道 / Webhook 管理页** | `ProfilesPage` + `ProfileBuilderPage` + `McpPage` + `ChannelsPage` + `PairingPage` + `WebhooksPage` | — | ⬜ 未实现 | 当前通过 CLI 子命令管理（`profile` / `gateway`）。 |
+| **工作区文件浏览器 / Git / 实时日志 / Web 终端 / 插件市场** | `FilesPage` + `web_git.py` + `LogsPage` + `HermesConsoleModal` + `PluginsPage` + `DocsPage` | — | ⬜ 未实现 | 属于重型 IDE/运维控制台能力，未纳入轻量工作台范围。 |
 
 ### 1.5 常驻自动化（Cron）与多通道网关（Gateway）
 
