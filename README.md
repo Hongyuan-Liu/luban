@@ -101,8 +101,8 @@ Behavioral config（行为配置）存放在 `$DEEPAGENTS_HERMES_HOME/config.yam
 .venv/bin/python -m deepagents_hermes cron add --name daily-digest --schedule "0 9 * * *" --prompt "整理今日待办"
 .venv/bin/python -m deepagents_hermes cron tick --workspace .
 
-# 启动轻量 Gateway（FastAPI HTTP + SSE + Webhook + 可选内嵌 Cron + 可选 Telegram）
-.venv/bin/python -m deepagents_hermes gateway start --host 127.0.0.1 --port 8765 --workspace .
+# 启动轻量 Gateway（内置零构建三栏 Web 工作台 `GET /` + SSE + Webhook + 可选内嵌 Cron / Telegram）
+.venv/bin/python -m deepagents_hermes gateway start --host 0.0.0.0 --port 8765 --workspace .
 ```
 
 ---
@@ -161,10 +161,12 @@ src/deepagents_hermes/
 │   ├── store.py                     # CronJob、CronStore (croniter + 原子写)
 │   ├── delivery.py                  # CronDeliverer、summarize_cron_failure()
 │   └── scheduler.py                 # CronScheduler (非阻塞 flock)、build_cron_runner()
-├── gateway/                         # 入口层：多通道网关
+├── gateway/                         # 入口层：多通道网关与零构建 Web 工作台
 │   ├── protocol.py                  # ChannelAdapter、IncomingMessage / OutgoingMessage
 │   ├── router.py                    # SessionRouter (路由持久化、每聊天串行锁、无锁 /stop)
 │   ├── host.py                      # GatewayHost (多适配器托管 + CronDeliverer)
+│   ├── web_ui.py                    # Web 工作台静态托管与 Memory/Skills/Sessions/Cron 管理 API
+│   ├── static/                      # index.html / styles.css / markdown.js / app.js
 │   └── adapters/                    # http_webhook.py / loopback.py / telegram_example.py
 └── cli/                             # 入口层：Click CLI 与 REPL
     ├── app.py                       # dhermes 主命令组 + chat / run

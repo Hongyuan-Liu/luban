@@ -50,9 +50,10 @@
 | 功能点 | 原版 `hermes-agent` | 当前 `deepagents_hermes` | 状态 | 差异说明 |
 | --- | --- | --- | --- | --- |
 | **多 Profile 隔离 & `config.yaml`/`.env` 分离** | `hermes_constants.py` + `profiles.py` + `config.py` | `config/{paths,schema,loader,logging}.py`（独立 Profile、`--clone`、脱敏日志） | ✅ 已实现 | 严格拒绝明文密钥进 `config.yaml`，`SecretRedactingFormatter` 覆盖异常栈脱敏。 |
-| **交互式终端 REPL & 共享斜杠命令** | `cli.py`（~18k 行，Prompt Toolkit + 多行编辑 + 皮肤引擎） | `cli/repl.py` + `runtime/commands.py`（Click + 精简流式 REPL） | 🔄 不一样 | 覆盖 `/new` `/model` `/personality` `/skills` `/<skill>` `/compress` `/usage` `/undo` `/retry` `/stop` `/help` 及 `Ctrl+C` 中断；**`/undo` 基于 LangGraph Checkpointer 时间旅行**而非数组 pop；无皮肤引擎与多行编辑器。 |
+| **交互式终端 REPL & 共享斜杠命令** | `cli.py`（~18k 行，Prompt Toolkit + 多行编辑 + 皮肤引擎） | `cli/repl.py` + `runtime/commands.py`（Click + 精简流式 REPL） | 🔄 不一样 | 覆盖 `/new` `/model` `/personality` `/skills` `/<skill>` `/compress` `/usage` `/undo` `/retry` `/stop` `/help` 及 `Ctrl+C` 中断（斜杠命令输出已全面中文化）；**`/undo` 基于 LangGraph Checkpointer 时间旅行**而非数组 pop；无皮肤引擎与多行编辑器。 |
 | **CLI 管理子命令** | `hermes` 数十个子命令 | `chat`/`run`/`profile`/`config`/`tools`/`skills`/`sessions`/`cron`/`gateway` | ✅ 已实现 | 覆盖核心 9 组高频子命令，去掉了 `doctor`/`claw migrate`/`portal`/`update` 等外围命令。 |
-| **React Ink TUI / Web UI / Electron Desktop / ACP** | `ui-tui/` + `tui_gateway/` + `web/` + `apps/` + `acp_adapter/` | — | ⬜ 未实现 | B 方案非目标（Gateway 仅带 FastAPI Swagger `/docs`）。 |
+| **Web 控制台 / 工作台 UI** | `web/`（独立 React/Vite/TypeScript 工程 + 控制台接口） | 零构建三栏 Web 工作台（[`gateway/web_ui.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/web_ui.py) + `static/{index.html,styles.css,markdown.js,app.js}`） | 🔄 不一样 | 无需 Node/npm 构建，由 FastAPI 直接托管 `GET /` 与 `/static/*`；支持左侧多会话管理与归档预览、中间 SSE 流式对话（Markdown/代码高亮/一键复制/折叠工具时间线/斜杠命令补全/`/stop`）、右侧可交互 CRUD（记忆/技能/FTS5 检索/定时任务/系统用量，全部受 Bearer 鉴权保护）及明暗主题切换。 |
+| **React Ink TUI / Electron Desktop / ACP** | `ui-tui/` + `tui_gateway/` + `apps/` + `acp_adapter/` | — | ⬜ 未实现 | B 方案非目标。 |
 
 ### 1.5 常驻自动化（Cron）与多通道网关（Gateway）
 
@@ -89,10 +90,11 @@
 
 ---
 
-## 3. 后续可选扩展方向
+## 3. 演进进度与后续可选扩展方向
 
-基于当前清晰的分层底座，如需继续演进为日常主力工具，推荐按以下优先级扩展：
+基于当前清晰的分层底座，已落地与后续推荐扩展方向如下：
 
-1. **轻量 Web 控制台**：直接在现有 [`http_webhook.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/adapters/http_webhook.py) 的 `GET /` 挂载零构建单页前端，对接已有 `/v1/chat`（SSE）与 `/v1/sessions` 接口，补充记忆/技能/Cron 可视化管理。
+1. **✅ 零构建三栏 Web 工作台（已完成）**：已在 [`gateway/web_ui.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/web_ui.py) 与 [`gateway/static/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/static/index.html) 落地，随 `gateway start` 直接提供 `GET /` 可视化工作台，完整打通 SSE 流式对话、Markdown/代码高亮、工具调用时间线、FTS5 检索及 Memory/Skills/Cron 在线增删改查。
 2. **远程沙箱后端**：实现或接入 DeepAgents Partner 沙箱（Docker / Modal / Daytona）替换 [`agent/backend.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/backend.py) 中的 `LocalShellBackend`。
 3. **搜索工具扩展**：在 [`tools/web_tools.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/web_tools.py) 中增加受 `check_fn` 门控的 `web_search`（接入 Tavily / Brave / Firecrawl）。
+4. **Web 工作台进阶体验**：可按需补充 Cron 任务手动一键触发、对话导出 Markdown、以及独立多 IM 通道状态监控。
