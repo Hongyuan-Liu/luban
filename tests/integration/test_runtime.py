@@ -1,0 +1,789 @@
+"""Integration tests for `AgentSessionRuntime`, events, slash commands, HITL, undo & compress."""
+
+from __future__ import annotations
+
+import asyncio
+import warnings
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.outputs import ChatGenerationChunk
+
+from deepagents_hermes.config import HermesConfig, SecurityConfig, load_config, resolve_paths
+from deepagents_hermes.runtime import (
+    AgentSessionRuntime,
+    ApprovalDecision,
+    ApprovalRequired,
+    RuntimeEvent,
+    SlashCommandResult,
+    StatusNotice,
+    TextDelta,
+    ToolCallResult,
+    ToolCallStart,
+    TurnCompleted,
+    TurnError,
+)
+from deepagents_hermes.storage import SessionArchive, open_checkpointer
+from tests.conftest import ScriptedFakeChatModel
+
+
+class StreamingFakeChatModel(ScriptedFakeChatModel):
+    """Streaming fake chat model emitting token chunks for `TextDelta` assertions."""
+
+    async def _astream(
+        self,
+        messages: list[Any],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del stop, run_manager, kwargs
+        msg = self._next_message(messages)
+        text = str(msg.content)
+        if text:
+            mid = max(1, len(text) // 2)
+            for part in (text[:mid], text[mid:]):
+                if part:
+                    yield ChatGenerationChunk(message=AIMessageChunk(content=part))
+        if msg.tool_calls or msg.usage_metadata:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content="",
+                    tool_calls=msg.tool_calls,
+                    usage_metadata=msg.usage_metadata,
+                )
+            )
+
+
+def _make_env(tmp_path: Path) -> tuple[Any, Path]:
+    paths = resolve_paths(base_dir=tmp_path / "home")
+    paths.ensure_dirs()
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True, exist_ok=True)
+    return paths, ws
+
+
+def test_runtime_slash_commands_undo_retry_and_empty_undo(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Reply one"),
+            AIMessage(content="Reply two"),
+            AIMessage(content="Retried two"),
+            AIMessage(content="Reply only"),
+            AIMessage(content="Retried only"),
+        ]
+    )
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                assert "nothing to undo" in (await runtime.undo_last_turn("empty-thread")).lower()
+                empty_retry = await runtime.handle_slash_command("empty-thread", "/retry")
+                assert empty_retry.handled and empty_retry.forwarded_prompt is None
+
+                await runtime.run_turn("t1", "first")
+                await runtime.run_turn("t1", "second")
+
+                undo_msg = await runtime.undo_last_turn("t1")
+                assert "undid" in undo_msg.lower()
+                st_after_undo = await runtime.bundle.graph.aget_state(
+                    {"configurable": {"thread_id": "t1"}}
+                )
+                assert [m.content for m in st_after_undo.values["messages"]] == [
+                    "first",
+                    "Reply one",
+                ]
+
+                retry_res = await runtime.handle_slash_command("t1", "/retry")
+                assert isinstance(retry_res, SlashCommandResult)
+                assert retry_res.handled and retry_res.forwarded_prompt == "second"
+                await runtime.run_turn("t1", retry_res.forwarded_prompt or "")
+
+                # Direct /retry without prior /undo should undo the latest turn and return its prompt.
+                direct_retry = await runtime.handle_slash_command("t1", "/retry")
+                assert direct_retry.handled and direct_retry.forwarded_prompt == "second"
+
+                # Single-turn thread undo -> empty messages -> subsequent undo returns nothing to undo.
+                await runtime.run_turn("single", "only-turn")
+                single_undo = await runtime.undo_last_turn("single")
+                assert "undid" in single_undo.lower()
+                st_single = await runtime.bundle.graph.aget_state(
+                    {"configurable": {"thread_id": "single"}}
+                )
+                assert st_single.values.get("messages", []) == []
+                assert "nothing to undo" in (await runtime.undo_last_turn("single")).lower()
+                single_retry = await runtime.handle_slash_command("single", "/retry")
+                assert single_retry.handled and single_retry.forwarded_prompt == "only-turn"
+                await runtime.run_turn("single", single_retry.forwarded_prompt or "")
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_manual_compress_updates_summarization_event_and_splits_archive(
+    tmp_path: Path,
+) -> None:
+    paths, ws = _make_env(tmp_path)
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Answer one"),
+            AIMessage(content="Answer two"),
+            AIMessage(content="User discussed turns one and two."),
+            AIMessage(content="Answer three"),
+            AIMessage(content="Answer after undo"),
+        ]
+    )
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                assert "nothing to compress" in (await runtime.compress_thread("empty")).lower()
+
+                await runtime.run_turn("t1", "turn one")
+                await runtime.run_turn("t1", "turn two")
+                msg = await runtime.compress_thread("t1")
+                assert "compressed" in msg.lower()
+
+                state = await runtime.bundle.graph.aget_state({"configurable": {"thread_id": "t1"}})
+                event = state.values.get("_summarization_event")
+                assert event is not None
+                assert "[CONTEXT SUMMARY]:" in str(event["summary_message"].content)
+
+                sessions = runtime.session_archive.browse_sessions(limit=10)
+                assert any(s.end_reason == "compression" for s in sessions)
+                assert any(s.parent_session_id is not None for s in sessions)
+
+                # Turn 3 sees the compressed summary instead of old raw turns.
+                await runtime.run_turn("t1", "turn three")
+                turn3_msgs = [str(m.content) for m in llm.recorded_calls[-1][1:]]
+                assert any("[CONTEXT SUMMARY]:" in text for text in turn3_msgs)
+                assert not any(text == "turn one" for text in turn3_msgs)
+
+                # Undo turn 3 preserves _summarization_event across the turn boundary.
+                assert "undid" in (await runtime.undo_last_turn("t1")).lower()
+                st_post_undo3 = await runtime.bundle.graph.aget_state(
+                    {"configurable": {"thread_id": "t1"}}
+                )
+                assert st_post_undo3.values.get("_summarization_event") is not None
+
+                # Second undo crosses the /compress boundary back to turn 1 and clears _summarization_event.
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    assert "undid" in (await runtime.undo_last_turn("t1")).lower()
+                    st_post_undo2 = await runtime.bundle.graph.aget_state(
+                        {"configurable": {"thread_id": "t1"}}
+                    )
+                    assert st_post_undo2.values.get("_summarization_event") is None
+                    res = await runtime.run_turn("t1", "replacement turn")
+                    assert res.final_text == "Answer after undo"
+                    assert not caught, f"Unexpected warnings: {[str(w.message) for w in caught]}"
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_hitl_approval_handler_session_allowlist_resume(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+    keep_dir = ws / "keepme"
+    keep_dir.mkdir()
+    (keep_dir / "file.txt").write_text("safe", encoding="utf-8")
+
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "c1", "name": "execute", "args": {"command": "rm -rf nope-one"}}
+                ],
+            ),
+            AIMessage(content="First danger completed."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "c2", "name": "execute", "args": {"command": "rm -rf nope-one"}}
+                ],
+            ),
+            AIMessage(content="Second danger auto-allowed."),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "c3", "name": "execute", "args": {"command": "rm -rf keepme"}}],
+            ),
+            AIMessage(content="Edited command ran."),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "c4", "name": "execute", "args": {"command": "rm -rf keepme"}}],
+            ),
+            AIMessage(content="Rejected without handler."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "c5", "name": "execute", "args": {"command": "rm -rf perm-target"}}
+                ],
+            ),
+            AIMessage(content="Permanently approved."),
+        ]
+    )
+
+    calls: list[ApprovalRequired] = []
+    events: list[RuntimeEvent] = []
+
+    async def session_handler(req: ApprovalRequired) -> ApprovalDecision:
+        calls.append(req)
+        return ApprovalDecision(decision="approve_session")
+
+    async def edit_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        return ApprovalDecision(decision="edit", edited_command="echo edited-safe")
+
+    async def perm_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        return ApprovalDecision(decision="approve_permanent")
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                res1 = await runtime.run_turn(
+                    "t1",
+                    "run danger 1",
+                    on_event=events.append,
+                    approval_handler=session_handler,
+                )
+                res2 = await runtime.run_turn(
+                    "t1",
+                    "run danger 2",
+                    approval_handler=session_handler,
+                )
+                assert len(calls) == 1
+                assert res1.final_text == "First danger completed."
+                assert res2.final_text == "Second danger auto-allowed."
+                assert any(isinstance(e, ApprovalRequired) for e in events)
+                assert any(isinstance(e, ToolCallStart) and e.name == "execute" for e in events)
+                assert any(isinstance(e, ToolCallResult) and e.name == "execute" for e in events)
+                assert any(isinstance(e, TurnCompleted) for e in events)
+
+                # Edit decision replaces dangerous command with safe command; keepme remains intact.
+                edit_res = await runtime.run_turn(
+                    "t-edit", "run edited", approval_handler=edit_handler
+                )
+                assert edit_res.final_text == "Edited command ran."
+                assert keep_dir.exists()
+
+                # None approval_handler defaults to reject cleanly.
+                no_handler_res = await runtime.run_turn("t-none", "run without handler")
+                assert no_handler_res.final_text == "Rejected without handler."
+                assert keep_dir.exists()
+
+                # approve_permanent persists pattern to config.yaml.
+                perm_res = await runtime.run_turn(
+                    "t-perm", "run perm", approval_handler=perm_handler
+                )
+                assert perm_res.final_text == "Permanently approved."
+                persisted = load_config(paths)
+                assert "rm -rf perm-target" in persisted.security.allowed_command_patterns
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_skill_slash_command_pins_and_runs(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+    llm = ScriptedFakeChatModel(responses=[AIMessage(content="Pinned skill applied.")])
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                res = await runtime.handle_slash_command(
+                    "t1", "/skill-creator help me make a skill"
+                )
+                assert res.handled
+                assert res.pinned_skills == ["skill-creator"]
+                assert res.forwarded_prompt == "help me make a skill"
+
+                turn_res = await runtime.run_turn(
+                    "t1",
+                    res.forwarded_prompt or "",
+                    pinned_skills=res.pinned_skills,
+                )
+                assert turn_res.final_text == "Pinned skill applied."
+                assert any("skill-creator" in str(m.content) for m in llm.recorded_calls[0][1:])
+
+                skills_list = await runtime.handle_slash_command("t1", "/skills")
+                assert skills_list.handled and "skill-creator" in skills_list.output
+
+                path_input = await runtime.handle_slash_command("t1", "/etc/hosts")
+                assert path_input.handled is False
+
+                unknown = await runtime.handle_slash_command("t1", "/no-such-cmd")
+                assert unknown.handled is True and "unknown" in unknown.output.lower()
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_streaming_commands_model_personality_read_only_and_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, ws = _make_env(tmp_path)
+    streaming_llm = StreamingFakeChatModel(
+        responses=[
+            AIMessage(
+                content="Checking ",
+                tool_calls=[
+                    {
+                        "id": "td1",
+                        "name": "todo",
+                        "args": {"action": "add", "content": "Inspect runtime"},
+                    }
+                ],
+                usage_metadata={"input_tokens": 12, "output_tokens": 5, "total_tokens": 17},
+            ),
+            AIMessage(
+                content="All ready!",
+                usage_metadata={"input_tokens": 20, "output_tokens": 8, "total_tokens": 28},
+            ),
+            AIMessage(content="Pirate ahoy!"),
+        ]
+    )
+    switched_llm = ScriptedFakeChatModel(
+        model_name="switched-fake",
+        responses=[AIMessage(content="Switched model reply.")],
+    )
+    monkeypatch.setattr(
+        "deepagents_hermes.agent.models.init_chat_model",
+        lambda spec, **kwargs: switched_llm,
+    )
+
+    events: list[RuntimeEvent] = []
+
+    async def on_event_async(ev: RuntimeEvent) -> None:
+        events.append(ev)
+
+    async def _run() -> None:
+        archive = SessionArchive(paths.archive_db)
+        try:
+            async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+                runtime = AgentSessionRuntime(
+                    HermesConfig(),
+                    paths,
+                    ws,
+                    checkpointer,
+                    model_override=streaming_llm,
+                    session_archive=archive,
+                )
+                turn1 = await runtime.run_turn("t1", "do todo", on_event=on_event_async)
+                assert turn1.thread_id == "t1"
+                assert turn1.final_text == "All ready!"
+                deltas = [e.text for e in events if isinstance(e, TextDelta)]
+                assert "".join(deltas) == "Checking All ready!"
+                assert any(isinstance(e, ToolCallStart) and e.name == "todo" for e in events)
+                assert any(isinstance(e, ToolCallResult) and e.name == "todo" for e in events)
+
+                usage_res = await runtime.handle_slash_command("t1", "/usage")
+                assert usage_res.handled and "32" in usage_res.output
+
+                help_res = await runtime.handle_slash_command("t1", "/help")
+                assert (
+                    help_res.handled
+                    and "/compress" in help_res.output
+                    and "/undo" in help_res.output
+                )
+
+                pers_res = await runtime.handle_slash_command("t1", "/personality pirate")
+                assert pers_res.handled and "pirate" in pers_res.output.lower()
+
+                new_res = await runtime.handle_slash_command("t1", "/new")
+                assert new_res.handled and new_res.new_thread_id and new_res.new_thread_id != "t1"
+                old_session = archive.get_active_session_for_thread("t1")
+                assert old_session is None  # ended with user_reset
+
+                await runtime.run_turn(new_res.new_thread_id, "ahoy?")
+                assert "pirate" in str(streaming_llm.recorded_calls[-1][0].content).lower()
+
+                model_res = await runtime.handle_slash_command("t1", "/model openai:gpt-4o-mini")
+                assert model_res.handled and "gpt-4o-mini" in model_res.output
+                switched_turn = await runtime.run_turn(new_res.new_thread_id, "ping switched")
+                assert switched_turn.final_text == "Switched model reply."
+
+                # Pre-flight ruling: read_only_backend=True forwarded to build_hermes_agent
+                ro_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Read-only ok.")])
+                ro_runtime = AgentSessionRuntime(
+                    HermesConfig(),
+                    paths,
+                    ws,
+                    checkpointer,
+                    model_override=ro_llm,
+                    session_archive=archive,
+                    read_only_backend=True,
+                )
+                await ro_runtime.run_turn("ro-t1", "inspect")
+                assert "execute" not in ro_llm.bound_tool_names
+                ro_runtime.close()
+
+                # Cancellation & TurnError emission
+                started_event = asyncio.Event()
+
+                class _SlowModel(ScriptedFakeChatModel):
+                    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+                        started_event.set()
+                        await asyncio.sleep(5)
+                        return await super()._agenerate(*args, **kwargs)
+
+                slow_llm = _SlowModel()
+                cancel_runtime = AgentSessionRuntime(
+                    HermesConfig(),
+                    paths,
+                    ws,
+                    checkpointer,
+                    model_override=slow_llm,
+                    session_archive=archive,
+                )
+                cancel_events: list[RuntimeEvent] = []
+                task = asyncio.create_task(
+                    cancel_runtime.run_turn("cancel-t1", "slow", on_event=cancel_events.append)
+                )
+                await started_event.wait()
+                stop_res = await cancel_runtime.handle_slash_command("cancel-t1", "/stop")
+                assert stop_res.handled
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert any(isinstance(e, StatusNotice) for e in cancel_events)
+
+                class _BrokenModel(ScriptedFakeChatModel):
+                    def _next_message(self, messages: list[Any]) -> AIMessage:
+                        raise RuntimeError("boom")
+
+                err_runtime = AgentSessionRuntime(
+                    HermesConfig(),
+                    paths,
+                    ws,
+                    checkpointer,
+                    model_override=_BrokenModel(),
+                    session_archive=archive,
+                )
+                err_events: list[RuntimeEvent] = []
+                with pytest.raises(RuntimeError, match="boom"):
+                    await err_runtime.run_turn("err-t1", "fail", on_event=err_events.append)
+                assert any(isinstance(e, TurnError) and "boom" in e.error for e in err_events)
+
+                # Caller-owned archive must remain open after runtime.close()
+                runtime.close()
+                assert archive.browse_sessions(limit=5)
+        finally:
+            archive.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_hitl_batched_mixed_approve_session_and_reject(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+    (ws / "batch-a").mkdir()
+    (ws / "batch-b").mkdir()
+    (ws / "batch-b" / "keep.txt").write_text("safe", encoding="utf-8")
+
+    llm = ScriptedFakeChatModel(
+        responses=[
+            # Distinct batched dangerous commands: #1 approve_session, #2 reject.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "d1", "name": "execute", "args": {"command": "rm -rf batch-a"}},
+                    {"id": "d2", "name": "execute", "args": {"command": "rm -rf batch-b"}},
+                ],
+            ),
+            AIMessage(content="Distinct batch handled."),
+            # Subsequent turn re-uses batch-a -> must auto-approve without re-interrupting.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "d3", "name": "execute", "args": {"command": "rm -rf batch-a"}},
+                ],
+            ),
+            AIMessage(content="Re-used batch-a auto-approved."),
+            # Identical batched dangerous commands: #1 approve_session, #2 reject.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "s1", "name": "execute", "args": {"command": "rm -rf batch-same"}},
+                    {"id": "s2", "name": "execute", "args": {"command": "rm -rf batch-same"}},
+                ],
+            ),
+            AIMessage(content="Identical batch handled."),
+            # Subsequent turn re-uses batch-same -> must auto-approve without re-interrupting.
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "s3", "name": "execute", "args": {"command": "rm -rf batch-same"}},
+                ],
+            ),
+            AIMessage(content="Re-used batch-same auto-approved."),
+        ]
+    )
+
+    distinct_calls: list[ApprovalRequired] = []
+    same_calls: list[ApprovalRequired] = []
+    distinct_events: list[RuntimeEvent] = []
+    same_events: list[RuntimeEvent] = []
+
+    async def distinct_handler(req: ApprovalRequired) -> ApprovalDecision:
+        distinct_calls.append(req)
+        if req.action_index == 0:
+            return ApprovalDecision(decision="approve_session")
+        return ApprovalDecision(decision="reject", reason="Do not touch batch-b")
+
+    async def same_handler(req: ApprovalRequired) -> ApprovalDecision:
+        same_calls.append(req)
+        if req.action_index == 0:
+            return ApprovalDecision(decision="approve_session")
+        return ApprovalDecision(decision="reject", reason="Reject second identical call")
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                res_d1 = await runtime.run_turn(
+                    "t-distinct",
+                    "run distinct batch",
+                    on_event=distinct_events.append,
+                    approval_handler=distinct_handler,
+                )
+                assert res_d1.final_text == "Distinct batch handled."
+                assert not (ws / "batch-a").exists()
+                assert (ws / "batch-b").exists()
+                d_results = {
+                    e.call_id: e.content for e in distinct_events if isinstance(e, ToolCallResult)
+                }
+                assert "Command succeeded" in d_results["d1"]
+                assert "Do not touch batch-b" in d_results["d2"]
+
+                res_d2 = await runtime.run_turn(
+                    "t-distinct",
+                    "run batch-a again",
+                    approval_handler=distinct_handler,
+                )
+                assert res_d2.final_text == "Re-used batch-a auto-approved."
+                assert len(distinct_calls) == 2
+
+                res_s1 = await runtime.run_turn(
+                    "t-same",
+                    "run identical batch",
+                    on_event=same_events.append,
+                    approval_handler=same_handler,
+                )
+                assert res_s1.final_text == "Identical batch handled."
+                s_results = {
+                    e.call_id: e.content for e in same_events if isinstance(e, ToolCallResult)
+                }
+                assert "Command succeeded" in s_results["s1"]
+                assert "Reject second identical call" in s_results["s2"]
+
+                res_s2 = await runtime.run_turn(
+                    "t-same",
+                    "run batch-same again",
+                    approval_handler=same_handler,
+                )
+                assert res_s2.final_text == "Re-used batch-same auto-approved."
+                assert len(same_calls) == 2
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_undo_recovers_from_hitl_interrupt_and_clears_next_tasks(
+    tmp_path: Path,
+) -> None:
+    paths, ws = _make_env(tmp_path)
+    keepdir = ws / "keepdir"
+    keepdir.mkdir()
+    (keepdir / "data.txt").write_text("important", encoding="utf-8")
+
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Safe reply."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "e-int", "name": "execute", "args": {"command": "rm -rf keepdir"}}
+                ],
+            ),
+            AIMessage(content="Follow-up reply."),
+        ]
+    )
+
+    async def cancelling_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        raise asyncio.CancelledError
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                await runtime.run_turn("t-int", "safe turn")
+                with pytest.raises(asyncio.CancelledError):
+                    await runtime.run_turn(
+                        "t-int",
+                        "danger turn",
+                        approval_handler=cancelling_handler,
+                    )
+
+                cfg = {"configurable": {"thread_id": "t-int"}}
+                interrupted = await runtime.bundle.graph.aget_state(cfg)
+                assert interrupted.next != ()
+                assert len(interrupted.interrupts) == 1
+
+                undo_msg = await runtime.undo_last_turn("t-int")
+                assert "undid" in undo_msg.lower()
+
+                post_undo = await runtime.bundle.graph.aget_state(cfg)
+                assert post_undo.next == ()
+                assert post_undo.interrupts == ()
+                assert [m.content for m in post_undo.values["messages"]] == [
+                    "safe turn",
+                    "Safe reply.",
+                ]
+                assert keepdir.exists()
+
+                follow_up = await runtime.run_turn("t-int", "follow-up")
+                assert follow_up.final_text == "Follow-up reply."
+                assert keepdir.exists()
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_undo_skips_arbitrary_lc_source_and_compress_guards_interrupt_and_model_error(
+    tmp_path: Path,
+) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    class _InterruptAndFailSummaryModel(ScriptedFakeChatModel):
+        def _next_message(self, messages: list[Any]) -> AIMessage:
+            last = messages[-1]
+            if isinstance(last, HumanMessage) and "Conversation to compress:" in str(last.content):
+                raise RuntimeError("summarizer unavailable")
+            return super()._next_message(messages)
+
+    llm = _InterruptAndFailSummaryModel(
+        responses=[
+            AIMessage(content="Reply one."),
+            AIMessage(content="Reply two."),
+            AIMessage(content="Retried real prompt."),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "e1", "name": "execute", "args": {"command": "rm -rf keepme"}}],
+            ),
+        ]
+    )
+
+    async def cancelling_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        raise asyncio.CancelledError
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                # 1. /undo and /retry skip arbitrary synthetic HumanMessages (e.g. read_file_media)
+                await runtime.run_turn("t-synth", "real turn 1")
+                await runtime.run_turn("t-synth", "real turn 2")
+                await runtime.bundle.graph.aupdate_state(
+                    {"configurable": {"thread_id": "t-synth"}},
+                    {
+                        "messages": [
+                            HumanMessage(
+                                content="<image url='/tmp/x.png'/>",
+                                additional_kwargs={"lc_source": "read_file_media"},
+                            )
+                        ]
+                    },
+                )
+                undo_msg = await runtime.undo_last_turn("t-synth")
+                assert "real turn 2" in undo_msg
+                retry_res = await runtime.handle_slash_command("t-synth", "/retry")
+                assert retry_res.forwarded_prompt == "real turn 2"
+                await runtime.run_turn("t-synth", retry_res.forwarded_prompt or "")
+
+                # 2. compress_thread falls back cleanly to _fallback_summary when model errors
+                comp_msg = await runtime.compress_thread("t-synth")
+                assert "compressed" in comp_msg.lower()
+                st_comp = await runtime.bundle.graph.aget_state(
+                    {"configurable": {"thread_id": "t-synth"}}
+                )
+                ev = st_comp.values.get("_summarization_event")
+                assert ev is not None
+                assert "[CONTEXT SUMMARY]:" in str(ev["summary_message"].content)
+
+                # 3. compress_thread refuses cleanly when a HITL approval interrupt is pending
+                with pytest.raises(asyncio.CancelledError):
+                    await runtime.run_turn(
+                        "t-pending-int",
+                        "trigger interrupt",
+                        approval_handler=cancelling_handler,
+                    )
+                refusal = await runtime.compress_thread("t-pending-int")
+                assert "cannot compress" in refusal.lower()
+                assert "interrupt" in refusal.lower()
+                st_int = await runtime.bundle.graph.aget_state(
+                    {"configurable": {"thread_id": "t-pending-int"}}
+                )
+                assert st_int.values.get("_summarization_event") is None
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
