@@ -174,7 +174,7 @@ src/deepagents_hermes/
 
 ---
 
-## 4. 六篇研究与实现导读（推荐按序阅读）
+## 4. 研究与实现导读（推荐按序阅读）
 
 每篇文档均严格对照 [`src/deepagents_hermes/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes)、[`hermes-agent`](file:///home/liuhongyuan/workspace/opensource/agents/hermes-agent) 与 [`deepagents`](file:///home/liuhongyuan/workspace/opensource/agents/deepagents) 的真实源码撰写，包含 Mermaid 架构/时序图、设计取舍分析以及 SDK 真实踩坑笔记：
 
@@ -186,6 +186,7 @@ src/deepagents_hermes/
 | **第 3 章** | [闭环自学习系统全链路解析](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/docs/03-closed-learning-loop.md) | 策展记忆漂移保护、`HermesSkillsMiddleware` 同会话 Pin 新技能不破缓存、下轮搭便车 `LearningNudge`、FTS5 谱系去重与 Cron 降权如何咬合？ | [`memory/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/memory/store.py)、[`skills/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/skills/manager.py)、[`storage/session_archive.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/storage/session_archive.py)、[`tests/unit/test_storage.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/tests/unit/test_storage.py) |
 | **第 4 章** | [工具体系、安全防线、HITL 与子 Agent](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/docs/04-tools-security-hitl-subagents.md) | 窄腰 `ToolsetRegistry`、SSRF 防护与 MCP 如何落地？`InterruptOnConfig(when=...)` 恢复重入陷阱与 `general-purpose` 子 Agent 安全绕过漏洞如何解决？ | [`tools/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/tools/registry.py)、[`security/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/security/approval.py)、[`agent/subagents.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/subagents.py)、[`tests/unit/test_security.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/tests/unit/test_security.py) |
 | **第 5 章** | [运行时状态机、CLI、Cron 与 Gateway](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/docs/05-runtime-cli-cron-gateway.md) | 为什么采用双轨 SQLite？如何用 `aget_state_history()` 实现跨中断 `/undo`？`CronScheduler` 与 `SessionRouter` 如何保证并发安全与 Fail-Closed？ | [`runtime/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/runtime/session.py)、[`cron/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/cron/scheduler.py)、[`gateway/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/gateway/router.py)、[`tests/integration/test_gateway.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/tests/integration/test_gateway.py) |
+| **第 6 章** | [功能实现对照清单与同题真机实测](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/docs/06-feature-comparison-and-benchmark.md) | 与原版 Hermes 相比哪些已实现、哪些机制不同、哪些未实现？同题 5 场景真实模型（`mimo-v2.6-pro`）对比结果如何？ | 全仓功能矩阵 + `mimo-v2.6-pro` 5 场景实测数据 |
 
 ---
 
