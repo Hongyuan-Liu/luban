@@ -196,7 +196,7 @@ class AgentSessionRuntime:
         self.config = new_cfg
         self._model_override = None
         self.bundle = new_bundle
-        return f"Switched active model to {cleaned}."
+        return f"已切换当前模型为：{cleaned}。"
 
     def switch_personality(self, name: str) -> str:
         """Update active personality and rebuild the agent bundle for subsequent sessions."""
@@ -216,10 +216,9 @@ class AgentSessionRuntime:
         self.config = new_cfg
         self._personality = resolved
         self.bundle = new_bundle
-        label = resolved if resolved is not None else "default (neutral)"
+        label = resolved if resolved is not None else "默认（中性）"
         return (
-            f"Switched personality to {label}. Existing threads keep their frozen prompt "
-            "cache; use /new to start a session with the updated personality."
+            f"已切换人格为：{label}。当前会话保持原有冻结前缀缓存不变；执行 /new 开启新会话后生效。"
         )
 
     async def handle_slash_command(self, thread_id: str, raw_input: str) -> SlashCommandResult:

@@ -13,18 +13,18 @@ from deepagents_hermes.storage import SessionArchive
 
 _SLASH_CMD_RE = re.compile(r"^/([a-zA-Z0-9_-]+)(?:\s+(.*))?$", re.DOTALL)
 
-_HELP_TEXT = """Available slash commands:
-  /new, /reset           Start a new session thread (refreshes frozen context & skills)
-  /model [spec]          Show or switch the active chat model
-  /personality [name]    Show or switch assistant personality (applies to new sessions)
-  /skills                List available skills
-  /<skill-name> [prompt] Pin a skill for the current turn and optionally run prompt
-  /compress, /compact    Summarize conversation history and split archive lineage
-  /usage                 Show token and tool-call usage for current and archived sessions
-  /undo                  Revert the most recent conversation turn via checkpointer history
-  /retry                 Undo the last turn (if active) and re-run its prompt
-  /stop                  Cancel the currently running turn on this thread
-  /help                  Show this command reference"""
+_HELP_TEXT = """可用斜杠命令：
+  /new, /reset           开启新会话线程（刷新冻结的上下文、记忆与技能索引）
+  /model [spec]          查看或切换当前对话模型
+  /personality [name]    查看或切换人格设定（在新会话中生效，保护当前缓存）
+  /skills                列出可用技能
+  /<skill-name> [prompt] 本轮 Pin 注入指定技能并可选附带提示词
+  /compress, /compact    手动压缩当前对话历史并切分归档谱系分段
+  /usage                 查看当前会话及历史归档的 Token 与工具调用统计
+  /undo                  基于 Checkpointer 检查点回退上一轮对话
+  /retry                 回退上一轮对话并重新执行原提问
+  /stop                  取消当前正在执行的轮次
+  /help                  显示此命令帮助"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +61,7 @@ async def _cmd_new(runtime: CommandRuntimeProtocol, thread_id: str, arg: str) ->
     new_tid = runtime.rotate_session_thread(thread_id)
     return SlashCommandResult(
         handled=True,
-        output=f"Started new session thread: {new_tid}",
+        output=f"已开启新会话线程：{new_tid}",
         new_thread_id=new_tid,
     )
 
@@ -71,10 +71,10 @@ async def _cmd_model(
 ) -> SlashCommandResult:
     del thread_id
     if not arg:
-        fallbacks = ", ".join(runtime.config.model.fallbacks) or "none"
+        fallbacks = ", ".join(runtime.config.model.fallbacks) or "无"
         return SlashCommandResult(
             handled=True,
-            output=f"Active model: {runtime.current_model_name()} (fallbacks: {fallbacks})",
+            output=f"当前模型：{runtime.current_model_name()}（降级链：{fallbacks}）",
         )
     return SlashCommandResult(handled=True, output=runtime.switch_model(arg))
 
@@ -84,11 +84,11 @@ async def _cmd_personality(
 ) -> SlashCommandResult:
     del thread_id
     if not arg:
-        current = runtime.current_personality_name() or "default"
+        current = runtime.current_personality_name() or "默认"
         available = ", ".join(sorted(BUILTIN_PERSONALITIES))
         return SlashCommandResult(
             handled=True,
-            output=f"Active personality: {current} (built-in: {available})",
+            output=f"当前人格：{current}（内置可选：{available}）",
         )
     return SlashCommandResult(handled=True, output=runtime.switch_personality(arg))
 
@@ -99,8 +99,8 @@ async def _cmd_skills(
     del thread_id, arg
     skills = runtime.discover_skills()
     if not skills:
-        return SlashCommandResult(handled=True, output="No skills available.")
-    lines = ["Available skills:"]
+        return SlashCommandResult(handled=True, output="暂无可用技能。")
+    lines = ["可用技能："]
     for item in skills:
         lines.append(f"  /{item['name']} — {item['description']}")
     return SlashCommandResult(handled=True, output="\n".join(lines))
@@ -122,17 +122,17 @@ async def _cmd_usage(
     if active is not None:
         seg = runtime.session_archive.get_usage_totals(active.session_id)
         lines.append(
-            f"Current session ({active.session_id[:8]}): "
-            f"in={seg.input_tokens}, out={seg.output_tokens}, "
-            f"cache_read={seg.cache_read_tokens}, tool_calls={seg.tool_calls}"
+            f"当前会话（{active.session_id[:8]}）："
+            f"输入={seg.input_tokens}，输出={seg.output_tokens}，"
+            f"缓存命中={seg.cache_read_tokens}，工具调用={seg.tool_calls}"
         )
     else:
-        lines.append("Current session: no archived turns yet.")
+        lines.append("当前会话：暂无已归档轮次。")
     totals = runtime.session_archive.get_usage_totals()
     lines.append(
-        f"Archive totals ({totals.session_count} segments): "
-        f"in={totals.input_tokens}, out={totals.output_tokens}, "
-        f"cache_read={totals.cache_read_tokens}, tool_calls={totals.tool_calls}"
+        f"历史归档总计（共 {totals.session_count} 段）："
+        f"输入={totals.input_tokens}，输出={totals.output_tokens}，"
+        f"缓存命中={totals.cache_read_tokens}，工具调用={totals.tool_calls}"
     )
     return SlashCommandResult(handled=True, output="\n".join(lines))
 
@@ -157,7 +157,7 @@ async def _cmd_stop(
 ) -> SlashCommandResult:
     del arg
     cancelled = runtime.cancel_turn(thread_id)
-    msg = "Cancellation requested for active turn." if cancelled else "No active turn to stop."
+    msg = "已请求取消当前执行中的轮次。" if cancelled else "当前没有正在执行的轮次。"
     return SlashCommandResult(handled=True, output=msg)
 
 
@@ -212,19 +212,19 @@ async def dispatch_slash_command(
         if arg:
             return SlashCommandResult(
                 handled=True,
-                output=f"Pinning skill '{cmd}' for turn.",
+                output=f"本轮已 Pin 注入技能 '{cmd}'。",
                 pinned_skills=[cmd],
                 forwarded_prompt=arg,
             )
         return SlashCommandResult(
             handled=True,
-            output=f"Pinned skill '{cmd}'. Provide a prompt to run it, or use '/{cmd} <prompt>'.",
+            output=f"已 Pin 技能 '{cmd}'。请继续输入问题，或直接使用 '/{cmd} <提示词>'。",
             pinned_skills=[cmd],
         )
 
     return SlashCommandResult(
         handled=True,
-        output=f"Unknown command: /{match.group(1)}. Type /help for available commands.",
+        output=f"未知命令：/{match.group(1)}。输入 /help 查看可用命令。",
     )
 
 

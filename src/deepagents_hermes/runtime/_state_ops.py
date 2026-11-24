@@ -293,7 +293,7 @@ async def undo_last_turn_on_graph(
             break
 
     if target_msg is None:
-        return "Nothing to undo.", None
+        return "没有可回退的历史轮次。", None
 
     prior_snapshot = None
     async for snapshot in graph.aget_state_history(config):
@@ -308,7 +308,7 @@ async def undo_last_turn_on_graph(
             break
 
     if prior_snapshot is None:
-        return "Nothing to undo.", None
+        return "没有可回退的历史轮次。", None
 
     prior_values = prior_snapshot.values if isinstance(prior_snapshot.values, Mapping) else {}
     prior_messages = list(prior_values.get("messages") or [])
@@ -339,7 +339,7 @@ async def undo_last_turn_on_graph(
         await graph.aupdate_state(config, None, as_node=END)
     undone_prompt = extract_text(target_msg.content)
     preview = undone_prompt if len(undone_prompt) <= 60 else f"{undone_prompt[:57]}..."
-    return f"Undid last turn: {preview}", undone_prompt
+    return f"已回退上一轮对话：{preview}", undone_prompt
 
 
 async def compress_thread_on_graph(
@@ -354,20 +354,17 @@ async def compress_thread_on_graph(
     run_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     state = await graph.aget_state(run_cfg)
     if state.interrupts:
-        return (
-            "Cannot compress while a tool approval interrupt is pending. "
-            "Resolve the pending approval or run /undo first."
-        )
+        return "当前有待处理的工具审批中断，暂无法压缩上下文。请先完成审批或执行 /undo 回退。"
     values = state.values if isinstance(state.values, Mapping) else {}
     messages = list(values.get("messages") or [])
     if not messages:
-        return "Nothing to compress."
+        return "当前没有可压缩的对话内容。"
 
     raw_prev = values.get("_summarization_event")
     prev_event = raw_prev if isinstance(raw_prev, Mapping) else None
     effective, already_at_end = _effective_messages_for_summary(messages, prev_event)
     if already_at_end:
-        return "Thread is already compressed (no new messages since last compression)."
+        return "当前会话已是最新压缩状态（上次压缩后暂无新消息）。"
 
     before_tokens = count_tokens_approximately(effective)
     summary_text = ""
@@ -424,6 +421,6 @@ async def compress_thread_on_graph(
         },
     )
     return (
-        f"Compressed {len(effective)} messages (~{before_tokens} -> ~{after_tokens} tokens); "
-        f"archive split to segment {created.session_id[:8]}."
+        f"已压缩 {len(effective)} 条消息（约 {before_tokens} -> {after_tokens} tokens）；"
+        f"归档已切分至新分段 {created.session_id[:8]}。"
     )

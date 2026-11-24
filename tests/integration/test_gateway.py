@@ -313,7 +313,7 @@ def test_session_router_route_persistence_and_slash_commands(tmp_path: Path) -> 
                     usage_out = await router.dispatch(
                         IncomingMessage("loopback", "chat-1", "u1", "/usage")
                     )
-                    assert "archive totals" in usage_out.text.lower()
+                    assert "历史归档总计" in usage_out.text
 
                     path_out = await router.dispatch(
                         IncomingMessage("loopback", "chat-1", "u1", "/etc/hosts")
@@ -323,7 +323,7 @@ def test_session_router_route_persistence_and_slash_commands(tmp_path: Path) -> 
                     idle_stop = await router.dispatch(
                         IncomingMessage("loopback", "chat-1", "u1", "/stop")
                     )
-                    assert "no active turn" in idle_stop.text.lower()
+                    assert "没有正在执行的轮次" in idle_stop.text
 
                     new_out = await router.dispatch(
                         IncomingMessage("loopback", "chat-1", "u1", "/new")
@@ -455,7 +455,7 @@ def test_session_router_per_chat_serialization_and_stop_releases_lock(tmp_path: 
                         router.dispatch(IncomingMessage("loopback", "chat-a", "u1", "/stop")),
                         timeout=1.0,
                     )
-                    assert "cancellation" in stop_out.text.lower()
+                    assert "已请求取消" in stop_out.text
                     await asyncio.wait_for(slow_task_2, timeout=2.0)
                     follow_up_2 = await asyncio.wait_for(
                         router.dispatch(IncomingMessage("loopback", "chat-a", "u1", "after-stop")),
@@ -804,7 +804,7 @@ def test_gateway_rejects_shared_mutations_strips_webhook_metadata_and_isolates_t
             for cmd in ("/model openai:gpt-3.5-turbo", "/model", "/personality pirate"):
                 resp = client.post("/v1/chat", json={"chat_id": "chat-cmd", "text": cmd})
                 assert resp.status_code == 200
-                assert "disabled" in resp.json()["reply"].lower()
+                assert "已禁用" in resp.json()["reply"]
                 assert runtimes.runtime.current_model_name() == initial_model
                 assert runtimes.runtime.current_personality_name() == initial_personality
 

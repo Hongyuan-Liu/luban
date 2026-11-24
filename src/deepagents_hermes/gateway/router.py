@@ -244,11 +244,7 @@ class SessionRouter:
         if not is_webhook and _STOP_CMD_RE.match(stripped):
             cancelled = await self.cancel_active(message.platform, message.chat_id)
             thread_id = self.get_or_create_thread(message.platform, message.chat_id)
-            msg = (
-                "Cancellation requested for active turn."
-                if cancelled
-                else "No active turn to stop."
-            )
+            msg = "已请求取消当前执行中的轮次。" if cancelled else "当前没有正在执行的轮次。"
             return OutgoingMessage(
                 platform=message.platform,
                 chat_id=message.chat_id,
@@ -269,10 +265,7 @@ class SessionRouter:
                     return OutgoingMessage(
                         platform=message.platform,
                         chat_id=message.chat_id,
-                        text=(
-                            f"/{cmd_name} is disabled on shared gateway sessions "
-                            "to prevent cross-chat state mutation."
-                        ),
+                        text=(f"共享网关会话已禁用 /{cmd_name}，以免跨聊天修改全局运行时配置。"),
                         metadata={"thread_id": thread_id, "error": True},
                     )
                 try:
@@ -288,7 +281,7 @@ class SessionRouter:
                     return OutgoingMessage(
                         platform=message.platform,
                         chat_id=message.chat_id,
-                        text=f"Command failed: {exc}",
+                        text=f"命令执行失败：{exc}",
                         metadata={"thread_id": thread_id, "error": True},
                     )
                 if cmd_res.handled:

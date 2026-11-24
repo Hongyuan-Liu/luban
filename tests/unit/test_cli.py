@@ -428,7 +428,7 @@ def test_cli_repl_invalid_model_slash_command_does_not_crash(
     joined = "\n".join(outputs)
     assert "[error]" in joined
     assert "Unknown model provider: bogus:invalid-model" in joined
-    assert "Available slash commands:" in joined
+    assert "可用斜杠命令：" in joined
 
 
 def test_cli_cron_add_uses_configured_default_delivery_target(tmp_path: Path) -> None:

@@ -89,7 +89,7 @@ def test_runtime_slash_commands_undo_retry_and_empty_undo(tmp_path: Path) -> Non
                 model_override=llm,
             )
             try:
-                assert "nothing to undo" in (await runtime.undo_last_turn("empty-thread")).lower()
+                assert "没有可回退" in await runtime.undo_last_turn("empty-thread")
                 empty_retry = await runtime.handle_slash_command("empty-thread", "/retry")
                 assert empty_retry.handled and empty_retry.forwarded_prompt is None
 
@@ -97,7 +97,7 @@ def test_runtime_slash_commands_undo_retry_and_empty_undo(tmp_path: Path) -> Non
                 await runtime.run_turn("t1", "second")
 
                 undo_msg = await runtime.undo_last_turn("t1")
-                assert "undid" in undo_msg.lower()
+                assert "已回退" in undo_msg
                 st_after_undo = await runtime.bundle.graph.aget_state(
                     {"configurable": {"thread_id": "t1"}}
                 )
@@ -118,12 +118,12 @@ def test_runtime_slash_commands_undo_retry_and_empty_undo(tmp_path: Path) -> Non
                 # Single-turn thread undo -> empty messages -> subsequent undo returns nothing to undo.
                 await runtime.run_turn("single", "only-turn")
                 single_undo = await runtime.undo_last_turn("single")
-                assert "undid" in single_undo.lower()
+                assert "已回退" in single_undo
                 st_single = await runtime.bundle.graph.aget_state(
                     {"configurable": {"thread_id": "single"}}
                 )
                 assert st_single.values.get("messages", []) == []
-                assert "nothing to undo" in (await runtime.undo_last_turn("single")).lower()
+                assert "没有可回退" in await runtime.undo_last_turn("single")
                 single_retry = await runtime.handle_slash_command("single", "/retry")
                 assert single_retry.handled and single_retry.forwarded_prompt == "only-turn"
                 await runtime.run_turn("single", single_retry.forwarded_prompt or "")
@@ -157,12 +157,12 @@ def test_runtime_manual_compress_updates_summarization_event_and_splits_archive(
                 model_override=llm,
             )
             try:
-                assert "nothing to compress" in (await runtime.compress_thread("empty")).lower()
+                assert "没有可压缩" in await runtime.compress_thread("empty")
 
                 await runtime.run_turn("t1", "turn one")
                 await runtime.run_turn("t1", "turn two")
                 msg = await runtime.compress_thread("t1")
-                assert "compressed" in msg.lower()
+                assert "已压缩" in msg
 
                 state = await runtime.bundle.graph.aget_state({"configurable": {"thread_id": "t1"}})
                 event = state.values.get("_summarization_event")
@@ -180,7 +180,7 @@ def test_runtime_manual_compress_updates_summarization_event_and_splits_archive(
                 assert not any(text == "turn one" for text in turn3_msgs)
 
                 # Undo turn 3 preserves _summarization_event across the turn boundary.
-                assert "undid" in (await runtime.undo_last_turn("t1")).lower()
+                assert "已回退" in await runtime.undo_last_turn("t1")
                 st_post_undo3 = await runtime.bundle.graph.aget_state(
                     {"configurable": {"thread_id": "t1"}}
                 )
@@ -189,7 +189,7 @@ def test_runtime_manual_compress_updates_summarization_event_and_splits_archive(
                 # Second undo crosses the /compress boundary back to turn 1 and clears _summarization_event.
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
-                    assert "undid" in (await runtime.undo_last_turn("t1")).lower()
+                    assert "已回退" in await runtime.undo_last_turn("t1")
                     st_post_undo2 = await runtime.bundle.graph.aget_state(
                         {"configurable": {"thread_id": "t1"}}
                     )
@@ -350,7 +350,7 @@ def test_runtime_skill_slash_command_pins_and_runs(tmp_path: Path) -> None:
                 assert path_input.handled is False
 
                 unknown = await runtime.handle_slash_command("t1", "/no-such-cmd")
-                assert unknown.handled is True and "unknown" in unknown.output.lower()
+                assert unknown.handled is True and "未知命令" in unknown.output
             finally:
                 runtime.close()
 
@@ -681,7 +681,7 @@ def test_runtime_undo_recovers_from_hitl_interrupt_and_clears_next_tasks(
                 assert len(interrupted.interrupts) == 1
 
                 undo_msg = await runtime.undo_last_turn("t-int")
-                assert "undid" in undo_msg.lower()
+                assert "已回退" in undo_msg
 
                 post_undo = await runtime.bundle.graph.aget_state(cfg)
                 assert post_undo.next == ()
@@ -761,7 +761,7 @@ def test_runtime_undo_skips_arbitrary_lc_source_and_compress_guards_interrupt_an
 
                 # 2. compress_thread falls back cleanly to _fallback_summary when model errors
                 comp_msg = await runtime.compress_thread("t-synth")
-                assert "compressed" in comp_msg.lower()
+                assert "已压缩" in comp_msg
                 st_comp = await runtime.bundle.graph.aget_state(
                     {"configurable": {"thread_id": "t-synth"}}
                 )
@@ -777,8 +777,8 @@ def test_runtime_undo_skips_arbitrary_lc_source_and_compress_guards_interrupt_an
                         approval_handler=cancelling_handler,
                     )
                 refusal = await runtime.compress_thread("t-pending-int")
-                assert "cannot compress" in refusal.lower()
-                assert "interrupt" in refusal.lower()
+                assert "暂无法压缩" in refusal
+                assert "审批中断" in refusal
                 st_int = await runtime.bundle.graph.aget_state(
                     {"configurable": {"thread_id": "t-pending-int"}}
                 )

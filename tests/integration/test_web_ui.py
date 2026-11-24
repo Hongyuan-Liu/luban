@@ -100,7 +100,7 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(tmp_path: 
                     json={"chat_id": "web-1", "text": "/personality evil\npayload"},
                 )
                 assert evil_res.status_code == 200
-                assert "disabled" in evil_res.json()["reply"].lower()
+                assert "已禁用" in evil_res.json()["reply"]
                 assert runtimes.runtime.config.context.personality is None
 
                 # 5. Status, Memory, Skills, Sessions FTS5 Search, Transcript, and Cron APIs
