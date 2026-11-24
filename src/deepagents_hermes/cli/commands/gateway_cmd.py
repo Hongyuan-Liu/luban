@@ -81,6 +81,7 @@ async def start_gateway_host(
                     host=bind_host,
                     port=bind_port,
                     bearer_token=bearer_token,
+                    cron_store=cron_store,
                 )
             ]
             if telegram_adapter is not None:
@@ -144,6 +145,7 @@ def gateway_start(
     bind_host = host if host is not None else config.gateway.host
     bind_port = port if port is not None else config.gateway.port
     click.echo(f"Starting DeepAgents-Hermes gateway on {bind_host}:{bind_port} ...")
+    click.echo(f"Web Inspector UI: http://{bind_host}:{bind_port}/")
     asyncio.run(
         start_gateway_host(
             config,

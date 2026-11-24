@@ -28,7 +28,10 @@ from deepagents_hermes.storage import SessionArchive
 logger = logging.getLogger(__name__)
 
 _STOP_CMD_RE = re.compile(r"^/stop(?:\s+.*)?$", re.IGNORECASE)
-_GATEWAY_DISABLED_CMD_RE = re.compile(r"^/(model|personality)(?:\s+.*)?$", re.IGNORECASE)
+_GATEWAY_DISABLED_CMD_RE = re.compile(
+    r"^/(model|personality)(?:\s+.*)?$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 class WebhookRuntimeNotConfiguredError(RuntimeError):

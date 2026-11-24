@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeepAgents-Hermes Inspector</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #161923;
+      --panel-alt: #1d2230;
+      --border: #2a3145;
+      --text: #e6ebf5;
+      --muted: #8f9bb3;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.16);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; }
+    body { display: flex; flex-direction: column; overflow: hidden; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); display: inline-block; }
+    .pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      padding: 3px 9px; border-radius: 999px; font-size: 12px;
+      background: var(--panel-alt); border: 1px solid var(--border); color: var(--muted); font-family: var(--mono);
+    }
+    .pill.accent { color: #c7d2fe; border-color: var(--accent); background: var(--accent-soft); }
+    .auth-box { display: flex; align-items: center; gap: 6px; }
+    input, textarea, select, button {
+      font-family: inherit; font-size: 13px; color: var(--text);
+      background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px;
+    }
+    input, textarea { padding: 6px 9px; outline: none; }
+    input:focus, textarea:focus { border-color: var(--accent); }
+    button {
+      padding: 6px 11px; cursor: pointer; transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+    button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.ghost { background: transparent; color: var(--muted); }
+    button.ghost:hover { color: var(--text); background: var(--panel-alt); }
+    main { flex: 1; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.95fr); overflow: hidden; }
+    @media (max-width: 960px) { main { grid-template-columns: 1fr; } .inspector { display: none; } }
+
+    .chat-pane { display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow: hidden; }
+    .chat-toolbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .slash-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+    .slash-btn { font-family: var(--mono); font-size: 12px; padding: 3px 8px; }
+    .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .msg { max-width: 88%; padding: 10px 13px; border-radius: 10px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+    .msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
+    .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); width: min(100%, 760px); }
+    .msg.system { align-self: center; background: var(--panel-alt); color: var(--muted); font-size: 12px; font-family: var(--mono); }
+    .msg.error { border-color: var(--err); color: #fecaca; }
+    .tool-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+    details.tool-card {
+      background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-family: var(--mono); font-size: 12px;
+    }
+    details.tool-card summary { cursor: pointer; color: #a5b4fc; user-select: none; }
+    details.tool-card pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; color: var(--muted); max-height: 220px; overflow: auto; }
+    .composer {
+      display: flex; gap: 8px; padding: 12px 14px; background: var(--panel); border-top: 1px solid var(--border);
+    }
+    .composer textarea { flex: 1; resize: none; min-height: 44px; max-height: 150px; }
+
+    .inspector { display: flex; flex-direction: column; background: var(--panel); overflow: hidden; }
+    .tabs { display: flex; border-bottom: 1px solid var(--border); padding: 0 10px; gap: 4px; }
+    .tab {
+      background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+      padding: 10px 12px; color: var(--muted); font-weight: 500;
+    }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+    .tab-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    .card { background: var(--panel-alt); border: 1px solid var(--border); border-radius: 8px; padding: 11px 12px; }
+    .card h3 { margin: 0 0 8px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+    .bar { height: 6px; background: #0b0d13; border-radius: 999px; overflow: hidden; margin-bottom: 8px; }
+    .bar > div { height: 100%; background: var(--accent); transition: width 0.2s; }
+    .entry {
+      padding: 7px 9px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      margin-top: 6px; white-space: pre-wrap; font-size: 12.5px; line-height: 1.45;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .skill-content, .transcript {
+      font-family: var(--mono); font-size: 12px; white-space: pre-wrap; background: var(--bg);
+      border: 1px solid var(--border); border-radius: 6px; padding: 10px; max-height: 320px; overflow: auto;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot" id="healthDot"></span>
+      <span>DeepAgents-Hermes Inspector</span>
+    </div>
+    <div class="pills">
+      <span class="pill accent" id="modelPill">model: ...</span>
+      <span class="pill" id="approvalPill">approval: ...</span>
+      <span class="pill" id="usagePill">tokens: 0</span>
+    </div>
+    <div class="auth-box">
+      <input id="tokenInput" type="password" placeholder="Bearer Token (可选)" style="width: 165px;" />
+      <button id="refreshBtn" class="ghost" title="刷新所有面板">↻ 刷新</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="chat-pane">
+      <div class="chat-toolbar">
+        <div class="row">
+          <span class="muted">Chat ID:</span>
+          <input id="chatIdInput" value="web-default" style="width: 130px; font-family: var(--mono);" />
+          <span class="muted" id="threadLabel">thread: -</span>
+        </div>
+        <div class="slash-bar">
+          <button class="slash-btn" data-cmd="/new">/new</button>
+          <button class="slash-btn" data-cmd="/compress">/compress</button>
+          <button class="slash-btn" data-cmd="/undo">/undo</button>
+          <button class="slash-btn" data-cmd="/usage">/usage</button>
+          <button class="slash-btn" data-cmd="/skills">/skills</button>
+          <button class="slash-btn" data-cmd="/stop">/stop</button>
+        </div>
+      </div>
+
+      <div class="messages" id="messages">
+        <div class="msg system">已连接到 DeepAgents-Hermes Gateway（SSE 流式对话 + 右侧实时状态透视）。</div>
+      </div>
+
+      <div class="composer">
+        <textarea id="promptInput" rows="2" placeholder="输入消息或斜杠命令（Enter 发送，Shift+Enter 换行）..."></textarea>
+        <button id="sendBtn" class="primary">发送</button>
+      </div>
+    </section>
+
+    <aside class="inspector">
+      <div class="tabs">
+        <button class="tab active" data-tab="memory">Memory</button>
+        <button class="tab" data-tab="skills">Skills</button>
+        <button class="tab" data-tab="sessions">Sessions (FTS5)</button>
+        <button class="tab" data-tab="cron">Cron</button>
+      </div>
+      <div class="tab-body" id="tabBody"></div>
+    </aside>
+  </main>
+
+  <script>
+    const state = {
+      activeTab: "memory",
+      streaming: false,
+      memory: null,
+      skills: [],
+      selectedSkill: null,
+      sessions: [],
+      searchQuery: "",
+      searchHits: null,
+      selectedTranscript: null,
+      cronJobs: [],
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const tokenInput = $("tokenInput");
+    tokenInput.value = sessionStorage.getItem("dhermes_token") || "";
+    tokenInput.addEventListener("change", () => {
+      sessionStorage.setItem("dhermes_token", tokenInput.value.trim());
+      refreshAll();
+    });
+
+    function authHeaders(extra = {}) {
+      const h = { ...extra };
+      const tok = tokenInput.value.trim();
+      if (tok) h["Authorization"] = `Bearer ${tok}`;
+      return h;
+    }
+
+    async function apiGet(url) {
+      const res = await fetch(url, { headers: authHeaders() });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+      return res.json();
+    }
+
+    function esc(str) {
+      return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function appendMessage(role, text = "") {
+      const el = document.createElement("div");
+      el.className = `msg ${role}`;
+      const body = document.createElement("div");
+      body.className = "msg-text";
+      body.textContent = text;
+      el.appendChild(body);
+      const tools = document.createElement("div");
+      tools.className = "tool-list";
+      el.appendChild(tools);
+      $("messages").appendChild(el);
+      $("messages").scrollTop = $("messages").scrollHeight;
+      return { el, body, tools };
+    }
+
+    async function sendPrompt(overrideText = null) {
+      const text = (overrideText ?? $("promptInput").value).trim();
+      if (!text) return;
+      if (overrideText === null) $("promptInput").value = "";
+      appendMessage("user", text);
+
+      const assistant = appendMessage("assistant", "");
+      const toolCards = new Map();
+      state.streaming = true;
+      $("sendBtn").disabled = true;
+
+      try {
+        const res = await fetch("/v1/chat", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            chat_id: $("chatIdInput").value.trim() || "web-default",
+            user_id: "web-inspector",
+            text,
+            stream: true,
+          }),
+        });
+        if (!res.ok) {
+          assistant.el.classList.add("error");
+          assistant.body.textContent = `请求失败: HTTP ${res.status} ${await res.text()}`;
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+
+          for (const frame of frames) {
+            const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
+            if (!dataLine) continue;
+            let payload;
+            try { payload = JSON.parse(dataLine.slice(5).trim()); } catch { continue; }
+
+            if (payload.type === "text_delta") {
+              assistant.body.textContent += payload.text || "";
+            } else if (payload.type === "tool_call_start") {
+              const card = document.createElement("details");
+              card.className = "tool-card";
+              card.innerHTML = `<summary>🔧 ${esc(payload.name)}</summary><pre>args: ${esc(JSON.stringify(payload.args, null, 2))}</pre>`;
+              assistant.tools.appendChild(card);
+              toolCards.set(payload.call_id || payload.name, card);
+            } else if (payload.type === "tool_call_result") {
+              const card = toolCards.get(payload.call_id || payload.name);
+              const pre = document.createElement("pre");
+              pre.textContent = `result: ${payload.content}`;
+              if (card) card.appendChild(pre);
+              else {
+                const fallback = document.createElement("details");
+                fallback.className = "tool-card";
+                fallback.innerHTML = `<summary>✅ ${esc(payload.name)}</summary>`;
+                fallback.appendChild(pre);
+                assistant.tools.appendChild(fallback);
+              }
+            } else if (payload.type === "status") {
+              appendMessage("system", `[status] ${payload.message}`);
+            } else if (payload.type === "done") {
+              if (!assistant.body.textContent && payload.reply) {
+                assistant.body.textContent = payload.reply;
+              }
+              if (payload.thread_id) {
+                $("threadLabel").textContent = `thread: ${payload.thread_id.slice(0, 12)}`;
+              }
+            } else if (payload.type === "error") {
+              assistant.el.classList.add("error");
+              assistant.body.textContent += `\n[error] ${payload.error}`;
+            }
+            $("messages").scrollTop = $("messages").scrollHeight;
+          }
+        }
+      } catch (err) {
+        assistant.el.classList.add("error");
+        assistant.body.textContent = `连接异常: ${err.message}`;
+      } finally {
+        state.streaming = false;
+        $("sendBtn").disabled = false;
+        refreshAll();
+      }
+    }
+
+    async function refreshStatus() {
+      try {
+        const s = await apiGet("/v1/status");
+        $("healthDot").style.background = "var(--ok)";
+        $("modelPill").textContent = `model: ${s.model}`;
+        $("approvalPill").textContent = `approval: ${s.approval_mode}`;
+        const u = s.usage || {};
+        $("usagePill").textContent = `in:${u.input_tokens || 0} out:${u.output_tokens || 0} tools:${u.tool_calls || 0}`;
+      } catch {
+        $("healthDot").style.background = "var(--err)";
+      }
+    }
+
+    async function refreshTab() {
+      try {
+        if (state.activeTab === "memory") {
+          state.memory = await apiGet("/v1/memory");
+        } else if (state.activeTab === "skills") {
+          const d = await apiGet("/v1/skills");
+          state.skills = d.skills || [];
+        } else if (state.activeTab === "sessions") {
+          if (state.searchQuery.trim()) {
+            const d = await apiGet(`/v1/sessions/search?q=${encodeURIComponent(state.searchQuery.trim())}`);
+            state.searchHits = d.hits || [];
+          } else {
+            const d = await apiGet("/v1/sessions?limit=20");
+            state.sessions = d.sessions || [];
+            state.searchHits = null;
+          }
+        } else if (state.activeTab === "cron") {
+          const d = await apiGet("/v1/cron");
+          state.cronJobs = d.jobs || [];
+        }
+        renderTab();
+      } catch (err) {
+        $("tabBody").innerHTML = `<div class="card muted">加载失败（如已配置 Bearer Token 请先在顶部输入）：${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderTab() {
+      const body = $("tabBody");
+      if (state.activeTab === "memory") {
+        const m = state.memory;
+        if (!m) { body.innerHTML = `<div class="muted">暂无记忆数据</div>`; return; }
+        const block = (title, data) => {
+          const pct = Math.min(100, Math.round((data.char_count / Math.max(1, data.char_limit)) * 100));
+          const items = data.entries.length
+            ? data.entries.map((e) => `<div class="entry">${esc(e)}</div>`).join("")
+            : `<div class="muted">（空）</div>`;
+          return `<div class="card">
+            <h3><span>${title}</span><span class="muted">${data.char_count} / ${data.char_limit} chars (${pct}%)</span></h3>
+            <div class="bar"><div style="width:${pct}%"></div></div>
+            ${items}
+          </div>`;
+        };
+        body.innerHTML = block("MEMORY.md（Agent 笔记）", m.memory) + block("USER.md（用户画像）", m.user);
+      } else if (state.activeTab === "skills") {
+        const listHtml = state.skills.length
+          ? state.skills.map((s) => `
+            <div class="card">
+              <div class="row">
+                <strong>${esc(s.name)}</strong>
+                <div class="row">
+                  <span class="pill">${esc(s.source)}</span>
+                  <button class="ghost" data-view-skill="${esc(s.name)}">查看</button>
+                  <button class="slash-btn" data-pin-skill="${esc(s.name)}">Pin /${esc(s.name)}</button>
+                </div>
+              </div>
+              <div class="muted" style="margin-top:6px;">${esc(s.description || "")}</div>
+            </div>`).join("")
+          : `<div class="muted">暂无技能</div>`;
+        const detailHtml = state.selectedSkill
+          ? `<div class="card"><h3><span>SKILL.md: ${esc(state.selectedSkill.name)}</span><span class="pill">${esc(state.selectedSkill.source)}</span></h3><div class="skill-content">${esc(state.selectedSkill.content)}</div></div>`
+          : "";
+        body.innerHTML = listHtml + detailHtml;
+        body.querySelectorAll("[data-view-skill]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            state.selectedSkill = await apiGet(`/v1/skills/${encodeURIComponent(btn.dataset.viewSkill)}`);
+            renderTab();
+          });
+        });
+        body.querySelectorAll("[data-pin-skill]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            $("promptInput").value = `/${btn.dataset.pinSkill} `;
+            $("promptInput").focus();
+          });
+        });
+      } else if (state.activeTab === "sessions") {
+        const searchBar = `<div class="row">
+          <input id="ftsInput" value="${esc(state.searchQuery)}" placeholder="SQLite FTS5 跨会话全文检索..." style="flex:1;" />
+          <button id="ftsBtn" class="primary">检索</button>
+        </div>`;
+        let listHtml = "";
+        if (state.searchHits !== null) {
+          listHtml = state.searchHits.length
+            ? state.searchHits.map((h) => `<div class="card">
+                <div class="row"><strong>${esc(h.title || h.session_id.slice(0, 12))}</strong><span class="pill">${esc(h.source)}</span></div>
+                <div class="entry">${esc(h.snippet)}</div>
+                <div style="margin-top:6px;"><button class="ghost" data-open-session="${esc(h.session_id)}">查看完整对话</button></div>
+              </div>`).join("")
+            : `<div class="muted">无匹配会话</div>`;
+        } else {
+          listHtml = state.sessions.length
+            ? state.sessions.map((s) => `<div class="card">
+                <div class="row">
+                  <strong>${esc(s.title || s.session_id.slice(0, 12))}</strong>
+                  <div class="row">
+                    <span class="pill">${esc(s.source)}</span>
+                    ${s.end_reason ? `<span class="pill">${esc(s.end_reason)}</span>` : ""}
+                  </div>
+                </div>
+                <div class="muted" style="margin-top:4px;">msgs: ${s.message_count} | thread: ${esc(s.thread_id.slice(0, 12))}</div>
+                <div style="margin-top:6px;"><button class="ghost" data-open-session="${esc(s.session_id)}">查看对话</button></div>
+              </div>`).join("")
+            : `<div class="muted">暂无归档会话</div>`;
+        }
+        const txHtml = state.selectedTranscript
+          ? `<div class="card"><h3><span>会话记录: ${esc(state.selectedTranscript.session.session_id.slice(0, 14))}</span></h3><div class="transcript">${
+              state.selectedTranscript.messages.map((m) => `[${m.role}] ${m.content}`).join("\n\n")
+            }</div></div>`
+          : "";
+        body.innerHTML = searchBar + listHtml + txHtml;
+        $("ftsBtn").addEventListener("click", () => {
+          state.searchQuery = $("ftsInput").value;
+          refreshTab();
+        });
+        $("ftsInput").addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { state.searchQuery = $("ftsInput").value; refreshTab(); }
+        });
+        body.querySelectorAll("[data-open-session]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            state.selectedTranscript = await apiGet(`/v1/sessions/${encodeURIComponent(btn.dataset.openSession)}`);
+            renderTab();
+          });
+        });
+      } else if (state.activeTab === "cron") {
+        body.innerHTML = state.cronJobs.length
+          ? state.cronJobs.map((j) => `<div class="card">
+              <div class="row"><strong>${esc(j.name)}</strong><span class="pill">${j.enabled ? "enabled" : "paused"}</span></div>
+              <div class="muted" style="margin-top:4px; font-family:var(--mono);">${esc(j.schedule)} → ${esc(j.delivery_target)}</div>
+              <div class="entry">${esc(j.prompt)}</div>
+              <div class="muted" style="margin-top:4px;">last: ${esc(j.last_status || "-")} | next: ${esc(j.next_run_at || "-")}</div>
+            </div>`).join("")
+          : `<div class="muted">暂无 Cron 定时任务（可在左侧对话让 Agent 用 cronjob 工具创建）。</div>`;
+      }
+    }
+
+    async function refreshAll() {
+      await Promise.all([refreshStatus(), refreshTab()]);
+    }
+
+    document.querySelectorAll(".tab").forEach((t) => {
+      t.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+        t.classList.add("active");
+        state.activeTab = t.dataset.tab;
+        refreshTab();
+      });
+    });
+
+    document.querySelectorAll("[data-cmd]").forEach((btn) => {
+      btn.addEventListener("click", () => sendPrompt(btn.dataset.cmd));
+    });
+
+    $("sendBtn").addEventListener("click", () => sendPrompt());
+    $("refreshBtn").addEventListener("click", () => refreshAll());
+    $("promptInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (!state.streaming) sendPrompt();
+      }
+    });
+
+    refreshAll();
+  </script>
+</body>
+</html>

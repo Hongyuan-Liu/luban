@@ -15,8 +15,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, sta
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from deepagents_hermes.cron import CronStore
 from deepagents_hermes.gateway.protocol import IncomingMessage, MessageHandler, OutgoingMessage
 from deepagents_hermes.gateway.router import SessionRouter, WebhookRuntimeNotConfiguredError
+from deepagents_hermes.gateway.web_ui import mount_web_ui
 from deepagents_hermes.runtime import (
     RuntimeEvent,
     StatusNotice,
@@ -103,6 +105,7 @@ def create_http_app(
     archive: SessionArchive,
     *,
     bearer_token: str | None = None,
+    cron_store: CronStore | None = None,
 ) -> FastAPI:
     """Create the FastAPI application exposing health, chat, webhook, and session endpoints."""
     app = FastAPI(title="DeepAgents-Hermes Gateway", version="0.1.0")
@@ -264,6 +267,8 @@ def create_http_app(
         sessions = archive.browse_sessions(limit=limit, include_cron=include_cron)
         return {"sessions": [asdict(item) for item in sessions]}
 
+    mount_web_ui(app, router, archive, verify_auth=_verify_auth, cron_store=cron_store)
+
     return app
 
 
@@ -278,6 +283,7 @@ class HttpWebhookAdapter:
         host: str = "127.0.0.1",
         port: int = 8765,
         bearer_token: str | None = None,
+        cron_store: CronStore | None = None,
         name: str = "http",
     ) -> None:
         self.name = name
@@ -286,7 +292,12 @@ class HttpWebhookAdapter:
         self.host = host
         self.port = port
         self.bearer_token = bearer_token
-        self.app = create_http_app(router, archive, bearer_token=bearer_token)
+        self.app = create_http_app(
+            router,
+            archive,
+            bearer_token=bearer_token,
+            cron_store=cron_store,
+        )
         self.sent_messages: list[OutgoingMessage] = []
         self._on_message: MessageHandler | None = None
         self._server: uvicorn.Server | None = None
