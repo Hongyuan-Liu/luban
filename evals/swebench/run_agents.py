@@ -62,23 +62,51 @@ def _clean_env(extra: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def ensure_repo_mirror(repo: str, mirrors_dir: Path) -> Path:
-    """Clone or reuse a local bare mirror for `owner/name`."""
+def ensure_commit_cache(repo: str, base_commit: str, mirrors_dir: Path) -> Path:
+    """Fetch a single `base_commit` shallowly (`--depth 1`) and cache it locally for both agents."""
     safe = repo.replace("/", "__")
-    mirror_path = mirrors_dir / f"{safe}.git"
-    with _get_repo_lock(repo):
-        if mirror_path.is_dir():
-            return mirror_path
-        mirrors_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = mirrors_dir / "commits" / f"{safe}__{base_commit[:12]}"
+    lock_key = f"{repo}@{base_commit}"
+    with _get_repo_lock(lock_key):
+        if cache_dir.is_dir() and (cache_dir / ".git").is_dir():
+            return cache_dir
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        cache_dir.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dir = cache_dir.with_name(f".{cache_dir.name}.tmp")
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
         url = f"https://github.com/{repo}.git"
-        subprocess.run(
-            ["git", "clone", "--bare", url, str(mirror_path)],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-    return mirror_path
+        try:
+            subprocess.run(["git", "init", "-q"], cwd=tmp_dir, check=True, timeout=30)
+            subprocess.run(
+                ["git", "remote", "add", "origin", url],
+                cwd=tmp_dir,
+                check=True,
+                timeout=30,
+            )
+            subprocess.run(
+                ["git", "fetch", "--depth", "1", "origin", base_commit],
+                cwd=tmp_dir,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            subprocess.run(
+                ["git", "checkout", "-q", "--force", "FETCH_HEAD"],
+                cwd=tmp_dir,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            tmp_dir.replace(cache_dir)
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+    return cache_dir
 
 
 def checkout_instance_workspace(
@@ -87,25 +115,11 @@ def checkout_instance_workspace(
     mirrors_dir: Path,
     workspace_dir: Path,
 ) -> None:
-    """Clone locally from the bare mirror and detach HEAD at `base_commit`."""
-    mirror = ensure_repo_mirror(repo, mirrors_dir)
+    """Copy the cached shallow commit checkout into an isolated workspace directory."""
+    cached = ensure_commit_cache(repo, base_commit, mirrors_dir)
     if workspace_dir.exists():
         shutil.rmtree(workspace_dir)
-    subprocess.run(
-        ["git", "clone", "--shared", "--no-checkout", str(mirror), str(workspace_dir)],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    subprocess.run(
-        ["git", "checkout", "--force", base_commit],
-        cwd=workspace_dir,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    shutil.copytree(cached, workspace_dir, symlinks=True)
 
 
 def build_prompt(instance: dict[str, Any]) -> str:
@@ -409,12 +423,10 @@ def main() -> None:
         encoding="utf-8",
     )
 
-    # Pre-warm bare mirrors sequentially once per repo
-    repos = sorted({inst["repo"] for inst in instances})
-    print(f"Pre-warming {len(repos)} repository mirrors...")
-    for repo in repos:
-        ensure_repo_mirror(repo, args.mirrors_dir)
-    print("Repository mirrors ready.")
+    print(
+        f"Prepared run directory {args.run_dir} for {len(instances)} instances "
+        "(shallow commit caches will be fetched on demand and shared across both agents)."
+    )
 
     for agent in args.agents:
         pred_file = args.run_dir / f"predictions_{agent}.jsonl"
