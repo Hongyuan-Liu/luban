@@ -60,9 +60,10 @@ class SecurityConfig(BaseModel):
 
 
 class ToolsetsConfig(BaseModel):
-    """Enabled toolsets for the main agent."""
+    """Enabled toolsets and subagent delegation toggle for the main agent."""
 
     enabled: list[str] = Field(default_factory=lambda: ["core", "learning", "automation"])
+    subagents_enabled: bool = True
 
 
 class CronConfig(BaseModel):

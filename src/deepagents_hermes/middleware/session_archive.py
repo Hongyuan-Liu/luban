@@ -249,6 +249,24 @@ class SessionArchiveMiddleware(AgentMiddleware[SessionArchiveState, ContextT, Re
             update["last_summarization_cutoff"] = new_cutoff
         return update
 
+    def after_model(
+        self,
+        state: SessionArchiveState,
+        runtime: Runtime[ContextT] | None = None,
+        config: Optional[RunnableConfig] = None,  # noqa: UP045
+    ) -> dict[str, Any] | None:
+        """Incrementally persist messages & usage after each LLM step so timeouts retain telemetry."""
+        return self.after_agent(state, runtime, config)
+
+    async def aafter_model(
+        self,
+        state: SessionArchiveState,
+        runtime: Runtime[ContextT] | None = None,
+        config: Optional[RunnableConfig] = None,  # noqa: UP045
+    ) -> dict[str, Any] | None:
+        """Async hook incrementally persisting messages & usage after each LLM step."""
+        return self.after_agent(state, runtime, config)
+
     async def aafter_agent(
         self,
         state: SessionArchiveState,

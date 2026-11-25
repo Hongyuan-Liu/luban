@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from deepagents import create_deep_agent
 from deepagents.backends.composite import CompositeBackend
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.summarization import (
     SummarizationMiddleware,
     compute_summarization_defaults,
@@ -46,11 +47,18 @@ _HERMES_BASE_SYSTEM_PROMPT = (
     "Tool & Execution Guidelines:\n"
     "- File tools (`ls`, `read_file`, `edit_file`, `write_file`, `glob`, `grep`) use virtual paths "
     "rooted at `/` (the current workspace root), while `execute` runs shell commands in the workspace directory.\n"
-    "- `grep` performs literal text matching only (no regex). For regex patterns (`|`, `.*`, etc.), "
-    "use `execute` with `rg` or `grep -rnE`.\n"
+    "- `grep` supports full regular expressions (e.g. `foo|bar`, `def .*\\(`) as well as literal text.\n"
     "- For local coding, debugging, and targeted file edits, inspect and modify files directly rather than "
     "spawning subagents; only delegate to subagents for broad, independent multi-source research."
 )
+
+
+class _DisabledSubAgentMiddleware(AgentMiddleware[Any, Any, Any]):
+    """No-op replacement for stock `SubAgentMiddleware` when `subagents_enabled=False`."""
+
+    @property
+    def name(self) -> str:
+        return "SubAgentMiddleware"
 
 
 @dataclass(slots=True)
@@ -165,24 +173,27 @@ def build_hermes_agent(
         enabled_toolsets=enabled_toolsets,
         extra_tools=extra_tools,
     )
-    subagents = [
-        build_general_purpose_subagent(
-            model=active_model,
-            backend=backend,
-            skill_sources=skill_sources,
-            approval_policy=approval_policy,
-            disabled_skills=config.skills.disabled,
-            read_only_backend=read_only_backend,
-            fallback_models=fallback_models,
-        ),
-        *build_default_subagents(
-            tool_ctx,
-            model=active_model,
-            backend=backend,
-            enabled_toolsets=enabled_toolsets,
-            approval_policy=approval_policy,
-        ),
-    ]
+    if config.toolsets.subagents_enabled:
+        subagents = [
+            build_general_purpose_subagent(
+                model=active_model,
+                backend=backend,
+                skill_sources=skill_sources,
+                approval_policy=approval_policy,
+                disabled_skills=config.skills.disabled,
+                read_only_backend=read_only_backend,
+                fallback_models=fallback_models,
+            ),
+            *build_default_subagents(
+                tool_ctx,
+                model=active_model,
+                backend=backend,
+                enabled_toolsets=enabled_toolsets,
+                approval_policy=approval_policy,
+            ),
+        ]
+    else:
+        subagents = []
 
     resolved_personality = personality if personality is not None else config.context.personality
     middlewares: list[AgentMiddleware[Any, Any, Any]] = [
@@ -195,6 +206,21 @@ def build_hermes_agent(
     if read_only_backend and enabled_toolsets is not None and "webhook_safe" in enabled_toolsets:
         # Restrict untrusted webhook agents to read-only filesystem tools in-place.
         middlewares.append(_build_read_only_fs_middleware(backend))
+    else:
+        middlewares.append(
+            FilesystemMiddleware(
+                backend=backend,
+                permissions=permissions,
+                custom_tool_descriptions={
+                    "grep": (
+                        "Search workspace files using regular expressions (e.g. `foo|bar`) "
+                        "or literal text. Supports optional `path`, `glob`, and `output_mode`."
+                    )
+                },
+            )
+        )
+    if not config.toolsets.subagents_enabled:
+        middlewares.append(_DisabledSubAgentMiddleware())
     middlewares.append(
         HermesContextMiddleware(
             paths=paths,

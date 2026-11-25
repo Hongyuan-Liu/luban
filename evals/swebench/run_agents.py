@@ -181,6 +181,9 @@ memory:
   enabled: false
 security:
   approval_mode: deny_dangerous
+toolsets:
+  enabled: ["core"]
+  subagents_enabled: false
 """,
         encoding="utf-8",
     )
