@@ -30,11 +30,12 @@ def _swebench_image_key(instance_id: str) -> str:
     return f"swebench/sweb.eval.x86_64.{instance_id.replace('__', '_1776_').lower()}:latest"
 
 
-def _prepull_images(preds: list[dict[str, Any]]) -> None:
+def _prepull_images(preds: list[dict[str, Any]]) -> list[str]:
     """Pre-pull SWE-bench images via `registry-1.docker.io` to bypass broken local mirrors."""
     non_empty_ids = sorted(
         {p["instance_id"] for p in preds if str(p.get("model_patch") or "").strip()}
     )
+    direct_aliases: list[str] = []
     for iid in non_empty_ids:
         img = _swebench_image_key(iid)
         check = subprocess.run(
@@ -46,9 +47,17 @@ def _prepull_images(preds: list[dict[str, Any]]) -> None:
         if check.returncode == 0:
             continue
         direct = f"registry-1.docker.io/{img}"
-        print(f"Pre-pulling {direct} ...")
+        print(f"Pre-pulling {direct} ...", flush=True)
         subprocess.run(["docker", "pull", direct], check=True)
         subprocess.run(["docker", "tag", direct, img], check=True)
+        direct_aliases.append(direct)
+    return direct_aliases
+
+
+def _cleanup_direct_aliases(aliases: list[str]) -> None:
+    """Remove extra `registry-1.docker.io/...` tags so swebench `--clean True` can free layers."""
+    for alias in aliases:
+        subprocess.run(["docker", "rmi", alias], check=False, capture_output=True, text=True)
 
 
 def run_official_eval(
@@ -60,8 +69,9 @@ def run_official_eval(
     max_workers: int,
     cache_level: str,
     clean: bool,
+    batch_size: int = 20,
 ) -> dict[str, Any]:
-    """Invoke `swebench.harness.run_evaluation` and return the parsed official summary JSON."""
+    """Invoke `swebench.harness.run_evaluation` in disk-safe chunks and merge official JSON."""
     report_dir.mkdir(parents=True, exist_ok=True)
     preds = _load_jsonl(predictions_path)
     if not preds:
@@ -79,42 +89,123 @@ def run_official_eval(
             "error_ids": [],
         }
 
-    # Remove any stale report files for this run_id so we always parse the fresh output
-    for stale in (*report_dir.glob(f"*{run_id}*.json"), *Path.cwd().glob(f"*{run_id}*.json")):
-        stale.unlink(missing_ok=True)
+    non_empty = [p for p in preds if str(p.get("model_patch") or "").strip()]
+    empty_ids = sorted(
+        {p["instance_id"] for p in preds if not str(p.get("model_patch") or "").strip()}
+    )
 
-    _prepull_images(preds)
-    cmd = [
-        python_bin,
-        "-m",
-        "swebench.harness.run_evaluation",
-        "--dataset_name",
-        DATASET_NAME,
-        "--split",
-        "test",
-        "--predictions_path",
-        str(predictions_path.resolve()),
-        "--max_workers",
-        str(max_workers),
-        "--run_id",
-        run_id,
-        "--report_dir",
-        str(report_dir.resolve()),
-        "--cache_level",
-        cache_level,
-        "--clean",
-        "True" if clean else "False",
-    ]
-    print(f"\n>>> Running official SWE-bench Docker evaluation for {run_id}...")
-    subprocess.run(cmd, check=True)
+    if not non_empty:
+        return {
+            "total_instances": len(preds),
+            "submitted_instances": len(preds),
+            "completed_instances": 0,
+            "resolved_instances": 0,
+            "unresolved_instances": 0,
+            "empty_patch_instances": len(empty_ids),
+            "error_instances": 0,
+            "resolved_ids": [],
+            "unresolved_ids": [],
+            "empty_patch_ids": empty_ids,
+            "error_ids": [],
+        }
 
-    # swebench 4.1 writes `<model_name>.<run_id>.json` in cwd (or report_dir)
-    for cwd_file in sorted(Path.cwd().glob(f"*{run_id}*.json"), key=lambda p: p.stat().st_mtime):
-        cwd_file.replace(report_dir / cwd_file.name)
-    candidates = sorted(report_dir.glob(f"*{run_id}*.json"), key=lambda p: p.stat().st_mtime)
-    if not candidates:
-        raise FileNotFoundError(f"Official SWE-bench report not found in {report_dir} for {run_id}")
-    return json.loads(candidates[-1].read_text(encoding="utf-8"))
+    resolved_all: set[str] = set()
+    unresolved_all: set[str] = set()
+    error_all: set[str] = set()
+    completed_all: set[str] = set()
+
+    chunks = [non_empty[i : i + batch_size] for i in range(0, len(non_empty), batch_size)]
+    for idx, chunk in enumerate(chunks, 1):
+        chunk_run_id = run_id if len(chunks) == 1 else f"{run_id}_b{idx:02d}"
+        existing = sorted(
+            report_dir.glob(f"*{chunk_run_id}*.json"), key=lambda p: p.stat().st_mtime
+        )
+        if existing and len(chunks) > 1:
+            print(f"\n>>> Reusing completed chunk report {existing[-1].name} ({idx}/{len(chunks)})")
+            chunk_rep = json.loads(existing[-1].read_text(encoding="utf-8"))
+        else:
+            for stale in (
+                *report_dir.glob(f"*{chunk_run_id}*.json"),
+                *Path.cwd().glob(f"*{chunk_run_id}*.json"),
+            ):
+                stale.unlink(missing_ok=True)
+
+            chunk_pred_path = report_dir / f".{chunk_run_id}.predictions.jsonl"
+            chunk_pred_path.write_text(
+                "\n".join(json.dumps(p, ensure_ascii=False) for p in chunk) + "\n",
+                encoding="utf-8",
+            )
+            aliases = _prepull_images(chunk)
+            cmd = [
+                python_bin,
+                "-m",
+                "swebench.harness.run_evaluation",
+                "--dataset_name",
+                DATASET_NAME,
+                "--split",
+                "test",
+                "--predictions_path",
+                str(chunk_pred_path.resolve()),
+                "--max_workers",
+                str(max_workers),
+                "--run_id",
+                chunk_run_id,
+                "--report_dir",
+                str(report_dir.resolve()),
+                "--cache_level",
+                cache_level,
+                "--clean",
+                "True" if clean else "False",
+            ]
+            print(
+                f"\n>>> Running official SWE-bench Docker evaluation for {chunk_run_id} "
+                f"({len(chunk)} patches, batch {idx}/{len(chunks)})...",
+                flush=True,
+            )
+            try:
+                subprocess.run(cmd, check=True)
+            finally:
+                if clean:
+                    _cleanup_direct_aliases(aliases)
+                chunk_pred_path.unlink(missing_ok=True)
+
+            for cwd_file in sorted(
+                Path.cwd().glob(f"*{chunk_run_id}*.json"), key=lambda p: p.stat().st_mtime
+            ):
+                cwd_file.replace(report_dir / cwd_file.name)
+            candidates = sorted(
+                report_dir.glob(f"*{chunk_run_id}*.json"), key=lambda p: p.stat().st_mtime
+            )
+            if not candidates:
+                raise FileNotFoundError(
+                    f"Official SWE-bench report not found in {report_dir} for {chunk_run_id}"
+                )
+            chunk_rep = json.loads(candidates[-1].read_text(encoding="utf-8"))
+
+        resolved_all.update(chunk_rep.get("resolved_ids", []))
+        unresolved_all.update(chunk_rep.get("unresolved_ids", []))
+        error_all.update(chunk_rep.get("error_ids", []))
+        completed_all.update(chunk_rep.get("completed_ids", []))
+
+    merged = {
+        "total_instances": len(preds),
+        "submitted_instances": len(preds),
+        "completed_instances": len(completed_all),
+        "resolved_instances": len(resolved_all),
+        "unresolved_instances": len(unresolved_all),
+        "empty_patch_instances": len(empty_ids),
+        "error_instances": len(error_all),
+        "resolved_ids": sorted(resolved_all),
+        "unresolved_ids": sorted(unresolved_all),
+        "empty_patch_ids": empty_ids,
+        "error_ids": sorted(error_all),
+    }
+    if len(chunks) > 1:
+        (report_dir / f"merged.{run_id}.json").write_text(
+            json.dumps(merged, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    return merged
 
 
 def _summarize_agent(
