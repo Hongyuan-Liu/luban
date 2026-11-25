@@ -116,9 +116,11 @@ def build_prompt(instance: dict[str, Any]) -> str:
         f"## Issue Description\n\n"
         f"{instance['problem_statement'].strip()}\n\n"
         f"## Instructions\n"
-        f"1. Inspect the repository files to locate the root cause of the issue.\n"
-        f"2. Implement a minimal, clean, well-tested fix directly in the repository files.\n"
-        f"3. Run relevant existing tests (or a targeted reproduction script) if possible to verify your fix.\n"
+        f"1. Inspect the repository files to locate the exact root cause of the issue.\n"
+        f"2. Implement a minimal, clean, accurate fix directly in the repository source files.\n"
+        f"3. Do NOT install packages, modify system environments, or create virtualenvs. "
+        f"If repository test dependencies are unavailable on the host, verify your edits with "
+        f"careful code review and `python3 -m py_compile <modified_file>` instead of debugging missing dependencies.\n"
         f"4. Do NOT commit changes, and leave no stray untracked temporary files behind.\n"
         f"5. Briefly summarize the root cause and your fix when done."
     )
@@ -126,15 +128,15 @@ def build_prompt(instance: dict[str, Any]) -> str:
 
 def _setup_orig_home(root: Path, *, api_key: str, model_id: str, base_url: str) -> dict[str, str]:
     root.mkdir(parents=True, exist_ok=True)
-    (root / ".env").write_text(
-        f"OPENAI_API_KEY={api_key}\nOPENAI_BASE_URL={base_url}\n",
-        encoding="utf-8",
-    )
+    (root / ".env").write_text(f"MIMO_API_KEY={api_key}\n", encoding="utf-8")
     (root / "config.yaml").write_text(
-        f"""model:
-  default: {model_id}
-  provider: custom
-  base_url: {base_url}
+        f"""providers:
+  mimo:
+    base_url: "{base_url}"
+    key_env: "MIMO_API_KEY"
+model:
+  default: "{model_id}"
+  provider: "mimo"
   temperature: 0.0
 memory:
   memory_enabled: false
@@ -145,8 +147,7 @@ memory:
     return _clean_env(
         {
             "HERMES_HOME": str(root),
-            "OPENAI_API_KEY": api_key,
-            "OPENAI_BASE_URL": base_url,
+            "MIMO_API_KEY": api_key,
             "HERMES_INTERACTIVE": "0",
         }
     )
@@ -272,7 +273,7 @@ def run_single_instance(
                 "-m",
                 model_id,
                 "--provider",
-                "custom",
+                "mimo",
             ]
             model_label = f"hermes-agent__{model_id}"
         elif agent == "deepagents_hermes":
