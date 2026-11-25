@@ -104,6 +104,17 @@
 2. **SDK `SubAgentMiddleware` 诱导嵌套委派**：只要挂载 `researcher` 子 Agent，SDK 注入的 `task` 工具长说明仍会诱导推理模型派子 Agent 去“查上游 PR”（`flask-4045` 在 168s 已定位完代码，216s 突然派 `researcher` 直接烧光剩余 140s 超时）。
 3. **14 层中间件 Prompt 体积与首轮延迟**：在 360s 紧时间窗内，原版能跑 24~29 次工具调用并早早落盘补丁，而 `deepagents_hermes` 首轮高达 ~58s，少跑 5~8 轮导致来不及 `edit_file` 即被超时截断。若要真正消除这一差距，需要**工具层改造**（替换支持正则的 `grep` 工具 + 在纯编码模式下按需关闭 `researcher` 子 Agent）并适当放宽超时。
 
+### 4.5 工具与中间件层三项硬改造 + v2 复测验证（`fcf3941`）
+针对上述 3 点根因，已完成代码层改造并补充单测（91/91 通过）：
+1. **原生正则 `grep` + 路径自适配**（[`agent/backend.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/backend.py)）：重写 `grep()` 直接调用 `rg`（带 Python `re` 兜底），原生支持正则并自动归一化工作区内宿主机绝对路径；
+2. **可开关子 Agent**（[`config/schema.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/config/schema.py)、[`agent/factory.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/agent/factory.py)）：新增 `toolsets.subagents_enabled`，关闭时原地替换 `SubAgentMiddleware` 彻底移除 `task` 诱导描述；
+3. **每步增量落盘遥测**（[`middleware/session_archive.py`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/src/deepagents_hermes/middleware/session_archive.py)）：新增 `after_model` / `aafter_model` 幂等增量写库。
+
+在同样 `360s` 超时下对 6 题执行 v2 复测（[`evals/swebench/runs/retest_6_v2/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/evals/swebench/runs/retest_6_v2/report.md)）：
+- **吞吐全面追平并反超原版**：`flask-4045` 达 **27 次**工具调用（原版 25 次）、`pytest-5221` 达 **30 次**（原版 29 次）、`sphinx-10325` 达 **29 次**（原版 24 次）；
+- **增量遥测 6/6 完整保留**：即便超时也能精确统计 Token 与 **88.8%~90.1%** 的 Prompt Cache 命中率；
+- **新增官方 Resolved +1**：`pytest-dev__pytest-5221` 产出 1035B 补丁并一次通过官方 Docker 单测（`✓=1, ✖=0`），将 25 题等效成绩提升至 **6 / 25（补丁精度 6 / 7 = 85.7%）**，与原版 7 / 25 仅差 1 题。
+
 ---
 
 ## 5. 是否扩跑 SWE-bench Lite 全量（300 题）的决策建议
