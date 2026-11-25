@@ -33,8 +33,6 @@ def run_official_eval(
     run_id: str,
     report_dir: Path,
     max_workers: int,
-    cache_level: str,
-    clean: bool,
 ) -> dict[str, Any]:
     """Invoke `swebench.harness.run_evaluation` and return the parsed official summary JSON."""
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -70,10 +68,6 @@ def run_official_eval(
         run_id,
         "--report_dir",
         str(report_dir.resolve()),
-        "--cache_level",
-        cache_level,
-        "--clean",
-        "True" if clean else "False",
     ]
     print(f"\n>>> Running official SWE-bench Docker evaluation for {run_id}...")
     subprocess.run(cmd, check=True)
@@ -259,8 +253,6 @@ def main() -> None:
             run_id=f"{run_tag}_{agent}",
             report_dir=args.run_dir / "official_reports",
             max_workers=args.max_workers,
-            cache_level=args.cache_level,
-            clean=not args.no_clean,
         )
         official_by_agent[agent] = official
         summaries[agent] = _summarize_agent(agent, official, tel_list)

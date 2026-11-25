@@ -273,10 +273,6 @@ def run_single_instance(
                 model_id,
                 "--provider",
                 "custom",
-                "--base-url",
-                base_url,
-                "--max-turns",
-                str(max_turns),
             ]
             model_label = f"hermes-agent__{model_id}"
         elif agent == "deepagents_hermes":
