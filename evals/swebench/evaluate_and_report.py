@@ -26,6 +26,31 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     return items
 
 
+def _swebench_image_key(instance_id: str) -> str:
+    return f"swebench/sweb.eval.x86_64.{instance_id.replace('__', '_1776_').lower()}:latest"
+
+
+def _prepull_images(preds: list[dict[str, Any]]) -> None:
+    """Pre-pull SWE-bench images via `registry-1.docker.io` to bypass broken local mirrors."""
+    non_empty_ids = sorted(
+        {p["instance_id"] for p in preds if str(p.get("model_patch") or "").strip()}
+    )
+    for iid in non_empty_ids:
+        img = _swebench_image_key(iid)
+        check = subprocess.run(
+            ["docker", "image", "inspect", img],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if check.returncode == 0:
+            continue
+        direct = f"registry-1.docker.io/{img}"
+        print(f"Pre-pulling {direct} ...")
+        subprocess.run(["docker", "pull", direct], check=True)
+        subprocess.run(["docker", "tag", direct, img], check=True)
+
+
 def run_official_eval(
     *,
     python_bin: str,
@@ -54,6 +79,7 @@ def run_official_eval(
             "error_ids": [],
         }
 
+    _prepull_images(preds)
     cmd = [
         python_bin,
         "-m",
@@ -78,8 +104,16 @@ def run_official_eval(
     print(f"\n>>> Running official SWE-bench Docker evaluation for {run_id}...")
     subprocess.run(cmd, check=True)
 
-    # swebench writes `<model_name>.<run_id>.json` inside report_dir
+    # swebench writes `<model_name>.<run_id>.json` inside report_dir (or cwd in some 4.x versions)
     candidates = sorted(report_dir.glob(f"*{run_id}*.json"), key=lambda p: p.stat().st_mtime)
+    if not candidates:
+        cwd_candidates = sorted(
+            Path.cwd().glob(f"*{run_id}*.json"), key=lambda p: p.stat().st_mtime
+        )
+        if cwd_candidates:
+            moved = report_dir / cwd_candidates[-1].name
+            cwd_candidates[-1].replace(moved)
+            candidates = [moved]
     if not candidates:
         raise FileNotFoundError(f"Official SWE-bench report not found in {report_dir} for {run_id}")
     return json.loads(candidates[-1].read_text(encoding="utf-8"))
