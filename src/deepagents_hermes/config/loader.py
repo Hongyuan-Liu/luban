@@ -84,12 +84,69 @@ def save_config(paths: HermesPaths, config: HermesConfig) -> None:
         raise
 
 
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+
+
 def load_env_secrets(paths: HermesPaths) -> dict[str, str]:
     """Load secret key/value pairs from the profile `.env` file without mutating `os.environ`."""
     if not paths.env_file.is_file():
         return {}
     raw = dotenv_values(paths.env_file)
     return {key: val for key, val in raw.items() if val is not None}
+
+
+def set_env_secret(paths: HermesPaths, env_var: str, secret_value: str) -> None:
+    """Atomically upsert `env_var=secret_value` in `paths.env_file` with `0600` permissions."""
+    cleaned_key = env_var.strip()
+    if not _ENV_KEY_RE.match(cleaned_key):
+        raise ValueError(
+            f"Invalid environment variable name: {env_var!r}. Must match {_ENV_KEY_RE.pattern}."
+        )
+    if "\n" in secret_value or "\r" in secret_value:
+        raise ValueError("Secret value must not contain newline characters.")
+
+    paths.env_file.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    if paths.env_file.is_file():
+        lines = paths.env_file.read_text(encoding="utf-8").splitlines()
+
+    prefix = f"{cleaned_key}="
+    rendered_line = f"{cleaned_key}={secret_value}"
+    replaced = False
+    new_lines: list[str] = []
+    for line in lines:
+        if line.strip().startswith(prefix):
+            if not replaced:
+                new_lines.append(rendered_line)
+                replaced = True
+        else:
+            new_lines.append(line)
+    if not replaced:
+        new_lines.append(rendered_line)
+
+    payload = "\n".join(new_lines) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=paths.env_file.parent,
+            prefix=".env.",
+            suffix=".tmp",
+            delete=False,
+            encoding="utf-8",
+        ) as handle:
+            tmp_path = Path(handle.name)
+            os.chmod(tmp_path, 0o600)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, paths.env_file)
+        os.chmod(paths.env_file, 0o600)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    os.environ[cleaned_key] = secret_value
 
 
 def get_config_value(config: HermesConfig, dotted_key: str) -> Any:

@@ -44,6 +44,45 @@
     },
   ];
 
+  const MODEL_PRESETS = [
+    {
+      label: 'MiMo v2.6 Pro',
+      primary: 'openai:mimo-v2.6-pro',
+      base_url: 'https://token-plan-cn.xiaomimimo.com/v1',
+      api_key_env: 'MIMO_API_KEY',
+    },
+    {
+      label: 'MiMo v2.6 Flash',
+      primary: 'openai:mimo-v2.6-flash',
+      base_url: 'https://token-plan-cn.xiaomimimo.com/v1',
+      api_key_env: 'MIMO_API_KEY',
+    },
+    {
+      label: 'OpenAI GPT-4o',
+      primary: 'openai:gpt-4o',
+      base_url: '',
+      api_key_env: 'OPENAI_API_KEY',
+    },
+    {
+      label: 'Anthropic Claude',
+      primary: 'anthropic:claude-sonnet-4-20250514',
+      base_url: '',
+      api_key_env: 'ANTHROPIC_API_KEY',
+    },
+    {
+      label: 'DeepSeek',
+      primary: 'openai:deepseek-chat',
+      base_url: 'https://api.deepseek.com/v1',
+      api_key_env: 'DEEPSEEK_API_KEY',
+    },
+    {
+      label: '本地 Ollama',
+      primary: 'openai:qwen2.5:14b',
+      base_url: 'http://127.0.0.1:11434/v1',
+      api_key_env: 'OLLAMA_API_KEY',
+    },
+  ];
+
   const state = {
     token: localStorage.getItem(STORAGE_KEYS.token) || '',
     theme: localStorage.getItem(STORAGE_KEYS.theme) || 'dark',
@@ -52,6 +91,7 @@
     activeChatId: localStorage.getItem(STORAGE_KEYS.activeChat) || 'web-default',
     archivedSessions: [],
     statusData: null,
+    modelData: null,
     memoryData: null,
     skillsList: [],
     cronJobs: [],
@@ -1117,10 +1157,151 @@
     });
   }
 
+  function createModelConfigForm(onSaved) {
+    const m = state.modelData || {
+      primary: state.statusData?.model || '',
+      fallbacks: state.statusData?.fallbacks || [],
+      base_url: state.statusData?.base_url || '',
+      api_key_env: '',
+      temperature: null,
+      max_tokens: null,
+      reasoning_effort: '',
+      api_key_configured: false,
+      env_key_names: [],
+    };
+    const listId = `env-keys-${Math.random().toString(36).slice(2, 7)}`;
+    const wrap = document.createElement('div');
+    wrap.className = 'form-grid';
+    wrap.innerHTML = `
+      <div class="form-label">快捷预设</div>
+      <div class="chip-list">
+        ${MODEL_PRESETS.map(
+          (p, i) => `<button type="button" class="btn btn-sm" data-mpreset="${i}">${MD.escapeHtml(p.label)}</button>`
+        ).join('')}
+      </div>
+      <label class="form-label">主模型（provider:model_name）</label>
+      <input data-f="primary" class="input" style="font-family:var(--font-mono);" placeholder="例如 openai:mimo-v2.6-pro 或 anthropic:claude-sonnet-4-20250514" />
+      <label class="form-label">API Base URL（可选，留空走官方默认端点）</label>
+      <input data-f="base_url" class="input" style="font-family:var(--font-mono);" placeholder="https://api.openai.com/v1" />
+      <div class="form-row" style="justify-content:space-between;">
+        <label class="form-label">API Key 环境变量名（仅存名称到 config.yaml）</label>
+        <span class="badge ${m.api_key_configured ? 'badge-user' : 'badge-warn'}">${m.api_key_configured ? '密钥已配置 ✓' : '未检测到密钥'}</span>
+      </div>
+      <input data-f="api_key_env" class="input" list="${listId}" style="font-family:var(--font-mono);" placeholder="例如 MIMO_API_KEY / OPENAI_API_KEY" />
+      <datalist id="${listId}">
+        ${(m.env_key_names || []).map((k) => `<option value="${MD.escapeHtml(k)}"></option>`).join('')}
+      </datalist>
+      <label class="form-label">更新 API Key（可选，只写不回显，自动以 0600 权限写入 .env）</label>
+      <input data-f="api_key_value" class="input" type="password" autocomplete="new-password" placeholder="留空表示保持现有密钥不变" />
+      <label class="form-label">备用模型 Fallbacks（可选，逗号分隔）</label>
+      <input data-f="fallbacks" class="input" style="font-family:var(--font-mono);" placeholder="例如 openai:mimo-v2.6-flash, openai:gpt-4o-mini" />
+      <div class="form-row">
+        <div style="flex:1;">
+          <label class="form-label">Temperature</label>
+          <input data-f="temperature" class="input" type="number" min="0" max="2" step="0.1" placeholder="默认" />
+        </div>
+        <div style="flex:1;">
+          <label class="form-label">Max Tokens</label>
+          <input data-f="max_tokens" class="input" type="number" min="1" step="1" placeholder="默认" />
+        </div>
+        <div style="flex:1;">
+          <label class="form-label">Reasoning Effort</label>
+          <select data-f="reasoning_effort" class="select">
+            <option value="">默认</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </div>
+      </div>
+      <button type="button" data-act="save-model" class="btn btn-primary" style="margin-top:4px;">保存并热切换模型</button>
+    `;
+
+    const fPrimary = wrap.querySelector('[data-f="primary"]');
+    const fBase = wrap.querySelector('[data-f="base_url"]');
+    const fEnv = wrap.querySelector('[data-f="api_key_env"]');
+    const fSecret = wrap.querySelector('[data-f="api_key_value"]');
+    const fFallbacks = wrap.querySelector('[data-f="fallbacks"]');
+    const fTemp = wrap.querySelector('[data-f="temperature"]');
+    const fMax = wrap.querySelector('[data-f="max_tokens"]');
+    const fEffort = wrap.querySelector('[data-f="reasoning_effort"]');
+
+    fPrimary.value = m.primary || '';
+    fBase.value = m.base_url || '';
+    fEnv.value = m.api_key_env || '';
+    fFallbacks.value = (m.fallbacks || []).join(', ');
+    fTemp.value = m.temperature !== null && m.temperature !== undefined ? String(m.temperature) : '';
+    fMax.value = m.max_tokens !== null && m.max_tokens !== undefined ? String(m.max_tokens) : '';
+    fEffort.value = m.reasoning_effort || '';
+
+    wrap.querySelectorAll('[data-mpreset]').forEach((btn) => {
+      btn.onclick = () => {
+        const p = MODEL_PRESETS[Number(btn.dataset.mpreset)];
+        if (!p) return;
+        fPrimary.value = p.primary;
+        fBase.value = p.base_url;
+        fEnv.value = p.api_key_env;
+        toast(`已填入预设：${p.label}`, 'info');
+      };
+    });
+
+    const saveBtn = wrap.querySelector('[data-act="save-model"]');
+    saveBtn.onclick = async () => {
+      const primary = fPrimary.value.trim();
+      if (!primary) return toast('主模型不能为空', 'err');
+      const payload = {
+        primary,
+        base_url: fBase.value.trim() || null,
+        api_key_env: fEnv.value.trim() || null,
+        api_key_value: fSecret.value.trim() || null,
+        fallbacks: fFallbacks.value
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        temperature: fTemp.value.trim() !== '' ? Number(fTemp.value) : null,
+        max_tokens: fMax.value.trim() !== '' ? Number(fMax.value) : null,
+        reasoning_effort: fEffort.value.trim() || null,
+      };
+      saveBtn.disabled = true;
+      saveBtn.textContent = '热切换中...';
+      try {
+        const updated = await apiFetch('/v1/model', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        state.modelData = updated;
+        fSecret.value = '';
+        toast(updated.message || `已切换模型为 ${updated.primary}`, 'ok');
+        await refreshAll();
+        if (onSaved) onSaved(updated);
+      } catch (err) {
+        toast(`保存失败：${err.message}`, 'err');
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存并热切换模型';
+      }
+    };
+    return wrap;
+  }
+
+  function openModelConfigModal() {
+    openModal({
+      title: '模型与 API 端点配置',
+      bodyEl: createModelConfigForm(() => closeModal()),
+      footerButtons: [{ label: '关闭', onClick: closeModal }],
+    });
+  }
+
   function renderSystemTab(container) {
+    const modelCard = document.createElement('div');
+    modelCard.className = 'card';
+    modelCard.innerHTML = `<div class="card-head"><span class="card-title">模型配置（支持热切换）</span><span class="badge badge-builtin">config.yaml + .env</span></div>`;
+    modelCard.appendChild(createModelConfigForm());
+    container.appendChild(modelCard);
+
     const st = state.statusData;
     if (!st) {
-      container.innerHTML = '<div class="empty-note">加载系统状态中...</div>';
       return;
     }
     const u = st.usage || {};
@@ -1140,9 +1321,7 @@
     const cfgCard = document.createElement('div');
     cfgCard.className = 'card';
     cfgCard.innerHTML = `
-      <div class="card-head"><span class="card-title">运行时配置</span></div>
-      <div class="entry-item"><div class="form-label">主模型</div><div class="entry-text" style="font-family:var(--font-mono);">${MD.escapeHtml(st.model)}</div></div>
-      <div class="entry-item"><div class="form-label">API Base URL</div><div class="entry-text" style="font-family:var(--font-mono);">${MD.escapeHtml(st.base_url || '默认')}</div></div>
+      <div class="card-head"><span class="card-title">运行时信息</span></div>
       <div class="entry-item"><div class="form-label">工作区路径</div><div class="entry-text" style="font-family:var(--font-mono);">${MD.escapeHtml(st.workspace || '-')}</div></div>
       <div class="entry-item"><div class="form-label">安全审批策略</div><div class="entry-text">${MD.escapeHtml(st.approval_mode)} · Webhook 隔离：${st.webhook_enabled ? '已启用' : '未启用'}</div></div>
       <div class="entry-item">
@@ -1161,6 +1340,12 @@
       $('status-approval').textContent = state.statusData.approval_mode;
       const u = state.statusData.usage || {};
       $('status-usage').textContent = `in ${fmtNum(u.input_tokens)} / out ${fmtNum(u.output_tokens)}`;
+    } catch (_) {}
+  }
+
+  async function loadModel() {
+    try {
+      state.modelData = await apiFetch('/v1/model');
     } catch (_) {}
   }
 
@@ -1196,7 +1381,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadStatus(), loadMemory(), loadSkills(), loadCron(), loadSessions()]);
+    await Promise.all([loadStatus(), loadModel(), loadMemory(), loadSkills(), loadCron(), loadSessions()]);
     renderInspector();
   }
 
@@ -1218,6 +1403,9 @@
       $('workspace').classList.toggle('hide-right');
       $('toggle-right-btn').classList.toggle('active');
     };
+
+    $('status-model').onclick = openModelConfigModal;
+    $('model-cfg-btn').onclick = openModelConfigModal;
 
     $('auth-btn').onclick = () => {
       const wrap = document.createElement('div');

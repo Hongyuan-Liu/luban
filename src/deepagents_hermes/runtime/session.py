@@ -16,7 +16,7 @@ from langgraph.types import Checkpointer
 
 from deepagents_hermes.agent import BUILTIN_SKILLS_DIR, HermesAgentBundle, build_hermes_agent
 from deepagents_hermes.agent.models import unwrap_chat_model
-from deepagents_hermes.config import HermesConfig, HermesPaths
+from deepagents_hermes.config import HermesConfig, HermesPaths, ModelConfig
 from deepagents_hermes.runtime._state_ops import (
     PendingApproval,
     apply_pending_approvals,
@@ -184,9 +184,29 @@ class AgentSessionRuntime:
         cleaned = model_spec.strip()
         if not cleaned:
             raise ValueError("Model specification must not be empty.")
-        new_cfg = self.config.model_copy(
-            update={"model": self.config.model.model_copy(update={"primary": cleaned})}
+        updated_model = self.config.model.model_copy(update={"primary": cleaned})
+        self.update_model_config(updated_model)
+        return f"已切换当前模型为：{cleaned}。"
+
+    def update_model_config(self, model_config: ModelConfig) -> ModelConfig:
+        """Hot-reload the agent graph with a validated `ModelConfig`."""
+        cleaned_primary = model_config.primary.strip()
+        if not cleaned_primary:
+            raise ValueError("Model primary identifier must not be empty.")
+        normalized = model_config.model_copy(
+            update={
+                "primary": cleaned_primary,
+                "fallbacks": [fb.strip() for fb in model_config.fallbacks if fb.strip()],
+                "base_url": model_config.base_url.strip() if model_config.base_url else None,
+                "api_key_env": (
+                    model_config.api_key_env.strip() if model_config.api_key_env else None
+                ),
+                "reasoning_effort": (
+                    model_config.reasoning_effort.strip() if model_config.reasoning_effort else None
+                ),
+            }
         )
+        new_cfg = self.config.model_copy(update={"model": normalized})
         new_bundle = self._build_bundle(
             new_cfg,
             None,
@@ -196,7 +216,7 @@ class AgentSessionRuntime:
         self.config = new_cfg
         self._model_override = None
         self.bundle = new_bundle
-        return f"已切换当前模型为：{cleaned}。"
+        return normalized
 
     def switch_personality(self, name: str) -> str:
         """Update active personality and rebuild the agent bundle for subsequent sessions."""

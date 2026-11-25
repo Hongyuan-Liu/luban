@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -11,6 +13,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
+from deepagents_hermes.config import (
+    ModelConfig,
+    load_config,
+    load_env_secrets,
+    save_config,
+    set_env_secret,
+)
 from deepagents_hermes.cron import CronStore
 from deepagents_hermes.gateway.router import SessionRouter
 from deepagents_hermes.memory import ENTRY_DELIMITER
@@ -19,6 +28,7 @@ from deepagents_hermes.storage import SessionArchive
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _DEFAULT_SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills" / "defaults"
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _STATIC_MIME: dict[str, str] = {
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
@@ -80,6 +90,19 @@ class CronUpdateRequest(BaseModel):
     prompt: str | None = None
     delivery_target: str | None = None
     enabled: bool | None = None
+
+
+class ModelUpdateRequest(BaseModel):
+    """Payload for `PUT /v1/model` (write-only `api_key_value` saved to `.env`)."""
+
+    primary: str = Field(min_length=1)
+    fallbacks: list[str] = Field(default_factory=list)
+    base_url: str | None = None
+    api_key_env: str | None = None
+    api_key_value: str | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1)
+    reasoning_effort: str | None = None
 
 
 def _read_memory_file(path: Path) -> list[str]:
@@ -145,6 +168,25 @@ def _memory_payload(router: SessionRouter) -> dict[str, Any]:
     }
 
 
+def _model_payload(router: SessionRouter) -> dict[str, Any]:
+    paths = router.runtime.paths
+    model_cfg = router.runtime.config.model
+    env_secrets = load_env_secrets(paths)
+    env_var = model_cfg.api_key_env
+    key_configured = bool(env_var and (os.environ.get(env_var) or env_secrets.get(env_var)))
+    return {
+        "primary": model_cfg.primary,
+        "fallbacks": list(model_cfg.fallbacks),
+        "base_url": model_cfg.base_url,
+        "api_key_env": env_var,
+        "temperature": model_cfg.temperature,
+        "max_tokens": model_cfg.max_tokens,
+        "reasoning_effort": model_cfg.reasoning_effort,
+        "api_key_configured": key_configured,
+        "env_key_names": sorted(env_secrets.keys()),
+    }
+
+
 def mount_web_ui(
     app: FastAPI,
     router: SessionRouter,
@@ -206,6 +248,75 @@ def mount_web_ui(
             "cron_count": len(jobs),
             "usage": asdict(usage),
         }
+
+    @app.get("/v1/model", dependencies=auth_dep)
+    async def get_model_config() -> dict[str, Any]:
+        return _model_payload(router)
+
+    @app.put("/v1/model", dependencies=auth_dep)
+    async def update_model_config(req: ModelUpdateRequest) -> dict[str, Any]:
+        paths = router.runtime.paths
+        env_var = req.api_key_env.strip() if req.api_key_env else None
+        raw_secret = req.api_key_value.strip() if req.api_key_value else None
+        if env_var and not _ENV_KEY_RE.match(env_var):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="API Key 环境变量名格式无效（仅支持大写字母、数字和下划线，且以字母开头）。",
+            )
+        if raw_secret and not env_var:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="请先填写 API Key 环境变量名（例如 MIMO_API_KEY 或 OPENAI_API_KEY）。",
+            )
+        if raw_secret and ("\n" in raw_secret or "\r" in raw_secret):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="API Key 不能包含换行符。",
+            )
+
+        prev_env_val: str | None = None
+        env_existed = False
+        if raw_secret and env_var:
+            env_existed = env_var in os.environ
+            prev_env_val = os.environ.get(env_var)
+            os.environ[env_var] = raw_secret
+
+        new_model_cfg = ModelConfig(
+            primary=req.primary.strip(),
+            fallbacks=[fb.strip() for fb in req.fallbacks if fb.strip()],
+            base_url=req.base_url.strip() if req.base_url else None,
+            api_key_env=env_var,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+            reasoning_effort=req.reasoning_effort.strip() if req.reasoning_effort else None,
+        )
+        try:
+            applied = router.runtime.update_model_config(new_model_cfg)
+            if router.webhook_runtime is not None:
+                router.webhook_runtime.update_model_config(applied)
+        except Exception as exc:
+            if raw_secret and env_var:
+                if env_existed and prev_env_val is not None:
+                    os.environ[env_var] = prev_env_val
+                else:
+                    os.environ.pop(env_var, None)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"模型热切换失败：{exc}",
+            ) from exc
+
+        try:
+            if raw_secret and env_var:
+                set_env_secret(paths, env_var, raw_secret)
+            persisted = load_config(paths).model_copy(update={"model": applied})
+            save_config(paths, persisted)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"模型已热生效，但写入配置文件失败：{exc}",
+            ) from exc
+
+        return {"message": f"模型配置已保存并热切换为 {applied.primary}", **_model_payload(router)}
 
     @app.get("/v1/memory", dependencies=auth_dep)
     async def inspector_memory() -> dict[str, Any]:

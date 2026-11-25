@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
@@ -15,8 +16,14 @@ from deepagents_hermes.storage import SessionArchive, open_checkpointer
 from tests.conftest import ScriptedFakeChatModel
 
 
-def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(tmp_path: Path) -> None:
+def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify SPA/static assets, inspector & CRUD APIs, Bearer auth, FTS5, and `/personality` guard."""
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.delenv("all_proxy", raising=False)
+    monkeypatch.delenv("WEB_TEST_MODEL_KEY", raising=False)
 
     async def _run() -> None:
         paths = resolve_paths(base_dir=tmp_path / "home")
@@ -82,6 +89,8 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(tmp_path: 
 
                 # 2. Protected inspector & CRUD routes reject missing token
                 assert client.get("/v1/status").status_code == 401
+                assert client.get("/v1/model").status_code == 401
+                assert client.put("/v1/model", json={"primary": "openai:gpt-4o"}).status_code == 401
                 assert client.get("/v1/memory").status_code == 401
                 assert (
                     client.post("/v1/memory", json={"target": "memory", "content": "x"}).status_code
@@ -224,6 +233,52 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(tmp_path: 
 
                 deleted_job = client.delete(f"/v1/cron/{job_id}", headers=headers)
                 assert deleted_job.status_code == 200
+
+                # 9. Model config GET / PUT (hot-reload + config.yaml + 0600 .env without secret leak)
+                m_get = client.get("/v1/model", headers=headers)
+                assert m_get.status_code == 200
+                assert m_get.json()["primary"] == "openai:gpt-4o"
+
+                bad_env = client.put(
+                    "/v1/model",
+                    headers=headers,
+                    json={
+                        "primary": "openai:gpt-4o-mini",
+                        "api_key_env": "bad key!",
+                        "api_key_value": "sk-dummy",
+                    },
+                )
+                assert bad_env.status_code == 400
+
+                m_put = client.put(
+                    "/v1/model",
+                    headers=headers,
+                    json={
+                        "primary": "openai:gpt-4o-mini",
+                        "fallbacks": ["openai:gpt-4o"],
+                        "base_url": "http://127.0.0.1:9999/v1",
+                        "api_key_env": "WEB_TEST_MODEL_KEY",
+                        "api_key_value": "sk-web-test-secret-123456",
+                        "temperature": 0.3,
+                        "max_tokens": 2048,
+                    },
+                )
+                assert m_put.status_code == 200
+                m_body = m_put.json()
+                assert m_body["primary"] == "openai:gpt-4o-mini"
+                assert m_body["base_url"] == "http://127.0.0.1:9999/v1"
+                assert m_body["api_key_configured"] is True
+                assert "WEB_TEST_MODEL_KEY" in m_body["env_key_names"]
+                assert "sk-web-test-secret-123456" not in m_put.text
+                assert "sk-web-test-secret-123456" not in paths.config_file.read_text(
+                    encoding="utf-8"
+                )
+                assert "WEB_TEST_MODEL_KEY=sk-web-test-secret-123456" in paths.env_file.read_text(
+                    encoding="utf-8"
+                )
+                assert (paths.env_file.stat().st_mode & 0o777) == 0o600
+                assert runtimes.runtime.config.model.primary == "openai:gpt-4o-mini"
+                assert runtimes.webhook_runtime.config.model.primary == "openai:gpt-4o-mini"
             finally:
                 runtimes.close()
                 archive.close()

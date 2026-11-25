@@ -18,12 +18,13 @@
 
     <div class="topbar-center">
       <span id="status-conn" class="pill"><span class="pill-dot"></span><span>已连接</span></span>
-      <span id="status-model" class="pill pill-accent">model: 加载中...</span>
+      <button id="status-model" class="pill pill-accent" style="cursor:pointer;" title="点击配置模型">model: 加载中...</button>
       <span id="status-approval" class="pill pill-warn">deny_dangerous</span>
       <span id="status-usage" class="pill">tokens: 0</span>
     </div>
 
     <div class="topbar-right">
+      <button id="model-cfg-btn" class="icon-btn" title="配置模型与端点">⚙ 模型</button>
       <button id="auth-btn" class="icon-btn" title="配置 Bearer Token">🔑 Token</button>
       <button id="theme-btn" class="icon-btn" title="切换明暗主题">☀️</button>
       <button id="refresh-all-btn" class="icon-btn" title="刷新面板">↻</button>

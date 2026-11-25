@@ -7,6 +7,7 @@ from deepagents_hermes.config.loader import (
     redact_secrets,
     save_config,
     set_config_value,
+    set_env_secret,
 )
 from deepagents_hermes.config.logging import (
     SecretRedactingFilter,
@@ -66,6 +67,7 @@ __all__ = [
     "resolve_paths",
     "save_config",
     "set_config_value",
+    "set_env_secret",
     "setup_logging",
     "validate_profile_name",
 ]
