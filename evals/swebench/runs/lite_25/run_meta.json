@@ -1,0 +1,15 @@
+{
+  "subset": "evals/swebench/subsets/lite_25.json",
+  "subset_name": "lite_25",
+  "count": 25,
+  "agents": [
+    "hermes_orig",
+    "deepagents_hermes"
+  ],
+  "model": "mimo-v2.6-pro",
+  "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+  "timeout_s": 360,
+  "max_turns": 40,
+  "workers": 3,
+  "started_at": "2026-11-25T03:18:18.612746+00:00"
+}

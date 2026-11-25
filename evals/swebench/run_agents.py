@@ -184,7 +184,12 @@ security:
 """,
         encoding="utf-8",
     )
-    return _clean_env({"DEEPAGENTS_HERMES_HOME": str(root)})
+    return _clean_env(
+        {
+            "DEEPAGENTS_HERMES_HOME": str(root),
+            "PYTHONSAFEPATH": "1",
+        }
+    )
 
 
 def _read_da_usage(home_dir: Path) -> dict[str, int]:
