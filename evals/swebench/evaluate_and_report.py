@@ -79,6 +79,10 @@ def run_official_eval(
             "error_ids": [],
         }
 
+    # Remove any stale report files for this run_id so we always parse the fresh output
+    for stale in (*report_dir.glob(f"*{run_id}*.json"), *Path.cwd().glob(f"*{run_id}*.json")):
+        stale.unlink(missing_ok=True)
+
     _prepull_images(preds)
     cmd = [
         python_bin,
@@ -104,16 +108,10 @@ def run_official_eval(
     print(f"\n>>> Running official SWE-bench Docker evaluation for {run_id}...")
     subprocess.run(cmd, check=True)
 
-    # swebench writes `<model_name>.<run_id>.json` inside report_dir (or cwd in some 4.x versions)
+    # swebench 4.1 writes `<model_name>.<run_id>.json` in cwd (or report_dir)
+    for cwd_file in sorted(Path.cwd().glob(f"*{run_id}*.json"), key=lambda p: p.stat().st_mtime):
+        cwd_file.replace(report_dir / cwd_file.name)
     candidates = sorted(report_dir.glob(f"*{run_id}*.json"), key=lambda p: p.stat().st_mtime)
-    if not candidates:
-        cwd_candidates = sorted(
-            Path.cwd().glob(f"*{run_id}*.json"), key=lambda p: p.stat().st_mtime
-        )
-        if cwd_candidates:
-            moved = report_dir / cwd_candidates[-1].name
-            cwd_candidates[-1].replace(moved)
-            candidates = [moved]
     if not candidates:
         raise FileNotFoundError(f"Official SWE-bench report not found in {report_dir} for {run_id}")
     return json.loads(candidates[-1].read_text(encoding="utf-8"))
@@ -134,6 +132,7 @@ def _summarize_agent(
     non_empty = sum(1 for t in telemetry if t.get("patch_non_empty"))
     timeouts = sum(1 for t in telemetry if t.get("timed_out"))
 
+    denom = (in_tok + cache_tok) if cache_tok > in_tok else in_tok
     return {
         "agent": agent,
         "total": total,
@@ -147,7 +146,7 @@ def _summarize_agent(
         "input_tokens": in_tok,
         "output_tokens": out_tok,
         "cache_read_tokens": cache_tok,
-        "cache_hit_pct": round((cache_tok / in_tok * 100.0), 2) if in_tok else 0.0,
+        "cache_hit_pct": round((cache_tok / denom * 100.0), 2) if denom else 0.0,
         "tool_calls": tool_calls,
         "resolved_ids": sorted(resolved_set),
     }
