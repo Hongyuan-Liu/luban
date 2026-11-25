@@ -16,6 +16,7 @@ import concurrent.futures
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -271,7 +272,10 @@ def run_single_instance(
     iid = instance["instance_id"]
     prompt = build_prompt(instance)
 
-    with tempfile.TemporaryDirectory(prefix=f"sweb_{agent}_{iid[:24]}_") as tmp_root_str:
+    with tempfile.TemporaryDirectory(
+        prefix=f"sweb_{agent}_{iid[:24]}_",
+        ignore_cleanup_errors=True,
+    ) as tmp_root_str:
         tmp_root = Path(tmp_root_str)
         ws = tmp_root / "repo"
         home_dir = tmp_root / "home"
@@ -311,24 +315,34 @@ def run_single_instance(
         rc = -1
         stdout_tail = ""
         stderr_tail = ""
+        proc = subprocess.Popen(
+            cmd,
+            cwd=ws,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
         try:
-            proc = subprocess.run(
-                cmd,
-                cwd=ws,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-            )
+            out_s, err_s = proc.communicate(timeout=timeout_s)
             rc = proc.returncode
-            stdout_tail = proc.stdout[-1500:]
-            stderr_tail = proc.stderr[-1500:]
-        except subprocess.TimeoutExpired as exc:
+            stdout_tail = (out_s or "")[-1500:]
+            stderr_tail = (err_s or "")[-1500:]
+        except subprocess.TimeoutExpired:
             timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out_s, _ = proc.communicate()
+            stdout_tail = (out_s or "")[-1500:]
             stderr_tail = f"TIMEOUT after {timeout_s}s"
-            if isinstance(exc.stdout, str):
-                stdout_tail = exc.stdout[-1500:]
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         elapsed_s = round(time.monotonic() - t0, 2)
 
         patch_text, patch_files = _extract_git_diff(ws)
