@@ -1,4 +1,7 @@
 .venv/
+evals/.venv/
+evals/swebench/repos/
+logs/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
