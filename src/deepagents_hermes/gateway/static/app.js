@@ -44,44 +44,11 @@
     },
   ];
 
-  const MODEL_PRESETS = [
-    {
-      label: 'MiMo v2.6 Pro',
-      primary: 'openai:mimo-v2.6-pro',
-      base_url: 'https://token-plan-cn.xiaomimimo.com/v1',
-      api_key_env: 'MIMO_API_KEY',
-    },
-    {
-      label: 'MiMo v2.6 Flash',
-      primary: 'openai:mimo-v2.6-flash',
-      base_url: 'https://token-plan-cn.xiaomimimo.com/v1',
-      api_key_env: 'MIMO_API_KEY',
-    },
-    {
-      label: 'OpenAI GPT-4o',
-      primary: 'openai:gpt-4o',
-      base_url: '',
-      api_key_env: 'OPENAI_API_KEY',
-    },
-    {
-      label: 'Anthropic Claude',
-      primary: 'anthropic:claude-sonnet-4-20250514',
-      base_url: '',
-      api_key_env: 'ANTHROPIC_API_KEY',
-    },
-    {
-      label: 'DeepSeek',
-      primary: 'openai:deepseek-chat',
-      base_url: 'https://api.deepseek.com/v1',
-      api_key_env: 'DEEPSEEK_API_KEY',
-    },
-    {
-      label: '本地 Ollama',
-      primary: 'openai:qwen2.5:14b',
-      base_url: 'http://127.0.0.1:11434/v1',
-      api_key_env: 'OLLAMA_API_KEY',
-    },
-  ];
+  const PROTOCOL_LABELS = {
+    openai: 'OpenAI 兼容',
+    anthropic: 'Anthropic',
+    google_genai: 'Google Gemini',
+  };
 
   const state = {
     token: localStorage.getItem(STORAGE_KEYS.token) || '',
@@ -91,7 +58,8 @@
     activeChatId: localStorage.getItem(STORAGE_KEYS.activeChat) || 'web-default',
     archivedSessions: [],
     statusData: null,
-    modelData: null,
+    providersData: null,
+    selectedProviderId: null,
     memoryData: null,
     skillsList: [],
     cronJobs: [],
@@ -146,7 +114,9 @@
     setTimeout(() => el.remove(), 3200);
   }
 
-  function openModal({ title, bodyEl, footerButtons = [] }) {
+  function openModal({ title, bodyEl, footerButtons = [], wide = false }) {
+    const dialog = $('modal-backdrop').querySelector('.modal');
+    dialog.classList.toggle('modal-wide', Boolean(wide));
     $('modal-title').textContent = title;
     const body = $('modal-body');
     body.innerHTML = '';
@@ -1157,153 +1127,471 @@
     });
   }
 
-  function createModelConfigForm(onSaved) {
-    const m = state.modelData || {
-      primary: state.statusData?.model || '',
-      fallbacks: state.statusData?.fallbacks || [],
-      base_url: state.statusData?.base_url || '',
-      api_key_env: '',
-      temperature: null,
-      max_tokens: null,
-      reasoning_effort: '',
-      api_key_configured: false,
-      env_key_names: [],
-    };
-    const listId = `env-keys-${Math.random().toString(36).slice(2, 7)}`;
-    const wrap = document.createElement('div');
-    wrap.className = 'form-grid';
-    wrap.innerHTML = `
-      <div class="form-label">快捷预设</div>
-      <div class="chip-list">
-        ${MODEL_PRESETS.map(
-          (p, i) => `<button type="button" class="btn btn-sm" data-mpreset="${i}">${MD.escapeHtml(p.label)}</button>`
-        ).join('')}
-      </div>
-      <label class="form-label">主模型（provider:model_name）</label>
-      <input data-f="primary" class="input" style="font-family:var(--font-mono);" placeholder="例如 openai:mimo-v2.6-pro 或 anthropic:claude-sonnet-4-20250514" />
-      <label class="form-label">API Base URL（可选，留空走官方默认端点）</label>
-      <input data-f="base_url" class="input" style="font-family:var(--font-mono);" placeholder="https://api.openai.com/v1" />
-      <div class="form-row" style="justify-content:space-between;">
-        <label class="form-label">API Key 环境变量名（仅存名称到 config.yaml）</label>
-        <span class="badge ${m.api_key_configured ? 'badge-user' : 'badge-warn'}">${m.api_key_configured ? '密钥已配置 ✓' : '未检测到密钥'}</span>
-      </div>
-      <input data-f="api_key_env" class="input" list="${listId}" style="font-family:var(--font-mono);" placeholder="例如 MIMO_API_KEY / OPENAI_API_KEY" />
-      <datalist id="${listId}">
-        ${(m.env_key_names || []).map((k) => `<option value="${MD.escapeHtml(k)}"></option>`).join('')}
-      </datalist>
-      <label class="form-label">更新 API Key（可选，只写不回显，自动以 0600 权限写入 .env）</label>
-      <input data-f="api_key_value" class="input" type="password" autocomplete="new-password" placeholder="留空表示保持现有密钥不变" />
-      <label class="form-label">备用模型 Fallbacks（可选，逗号分隔）</label>
-      <input data-f="fallbacks" class="input" style="font-family:var(--font-mono);" placeholder="例如 openai:mimo-v2.6-flash, openai:gpt-4o-mini" />
-      <div class="form-row">
-        <div style="flex:1;">
-          <label class="form-label">Temperature</label>
-          <input data-f="temperature" class="input" type="number" min="0" max="2" step="0.1" placeholder="默认" />
-        </div>
-        <div style="flex:1;">
-          <label class="form-label">Max Tokens</label>
-          <input data-f="max_tokens" class="input" type="number" min="1" step="1" placeholder="默认" />
-        </div>
-        <div style="flex:1;">
-          <label class="form-label">Reasoning Effort</label>
-          <select data-f="reasoning_effort" class="select">
-            <option value="">默认</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-          </select>
-        </div>
-      </div>
-      <button type="button" data-act="save-model" class="btn btn-primary" style="margin-top:4px;">保存并热切换模型</button>
-    `;
+  // ---------- Cherry Studio-style Provider & Model Manager ----------
+  async function openProviderStudioModal() {
+    if (!state.providersData) {
+      await loadProviders();
+    }
+    const studio = document.createElement('div');
+    studio.className = 'provider-studio';
+    const rail = document.createElement('div');
+    rail.className = 'provider-rail';
+    const detail = document.createElement('div');
+    detail.className = 'provider-detail';
+    studio.appendChild(rail);
+    studio.appendChild(detail);
 
-    const fPrimary = wrap.querySelector('[data-f="primary"]');
-    const fBase = wrap.querySelector('[data-f="base_url"]');
-    const fEnv = wrap.querySelector('[data-f="api_key_env"]');
-    const fSecret = wrap.querySelector('[data-f="api_key_value"]');
-    const fFallbacks = wrap.querySelector('[data-f="fallbacks"]');
-    const fTemp = wrap.querySelector('[data-f="temperature"]');
-    const fMax = wrap.querySelector('[data-f="max_tokens"]');
-    const fEffort = wrap.querySelector('[data-f="reasoning_effort"]');
+    let addingCustom = false;
+    let fetchedResult = null;
 
-    fPrimary.value = m.primary || '';
-    fBase.value = m.base_url || '';
-    fEnv.value = m.api_key_env || '';
-    fFallbacks.value = (m.fallbacks || []).join(', ');
-    fTemp.value = m.temperature !== null && m.temperature !== undefined ? String(m.temperature) : '';
-    fMax.value = m.max_tokens !== null && m.max_tokens !== undefined ? String(m.max_tokens) : '';
-    fEffort.value = m.reasoning_effort || '';
+    const getProviders = () => state.providersData?.providers || [];
+    const getActive = () => state.providersData?.active || {};
 
-    wrap.querySelectorAll('[data-mpreset]').forEach((btn) => {
-      btn.onclick = () => {
-        const p = MODEL_PRESETS[Number(btn.dataset.mpreset)];
-        if (!p) return;
-        fPrimary.value = p.primary;
-        fBase.value = p.base_url;
-        fEnv.value = p.api_key_env;
-        toast(`已填入预设：${p.label}`, 'info');
+    if (!state.selectedProviderId) {
+      const act = getActive();
+      state.selectedProviderId = act.provider_id || getProviders()[0]?.id || null;
+    }
+
+    const renderStudio = () => {
+      const providers = getProviders();
+      const active = getActive();
+
+      // Left provider rail
+      rail.innerHTML = '<div class="provider-rail-list"></div><div class="provider-rail-foot"></div>';
+      const railList = rail.querySelector('.provider-rail-list');
+      providers.forEach((p) => {
+        const item = document.createElement('div');
+        item.className = `provider-item ${!addingCustom && p.id === state.selectedProviderId ? 'selected' : ''}`;
+        const isReady = p.api_key_configured || !p.requires_key;
+        item.innerHTML = `
+          <div class="provider-item-left">
+            <span class="provider-dot ${isReady ? 'ready' : ''}" title="${isReady ? '已配置' : '未配置密钥'}"></span>
+            <span class="provider-name">${MD.escapeHtml(p.name)}</span>
+          </div>
+          ${p.is_active ? '<span class="badge badge-user">当前</span>' : `<span class="badge">${(p.models || []).length}</span>`}
+        `;
+        item.onclick = () => {
+          addingCustom = false;
+          fetchedResult = null;
+          state.selectedProviderId = p.id;
+          renderStudio();
+        };
+        railList.appendChild(item);
+      });
+
+      const addBtn = document.createElement('button');
+      addBtn.className = 'btn btn-primary';
+      addBtn.style.width = '100%';
+      addBtn.textContent = '＋ 添加自定义服务商';
+      addBtn.onclick = () => {
+        addingCustom = true;
+        fetchedResult = null;
+        renderStudio();
       };
-    });
+      rail.querySelector('.provider-rail-foot').appendChild(addBtn);
 
-    const saveBtn = wrap.querySelector('[data-act="save-model"]');
-    saveBtn.onclick = async () => {
-      const primary = fPrimary.value.trim();
-      if (!primary) return toast('主模型不能为空', 'err');
-      const payload = {
-        primary,
-        base_url: fBase.value.trim() || null,
-        api_key_env: fEnv.value.trim() || null,
-        api_key_value: fSecret.value.trim() || null,
-        fallbacks: fFallbacks.value
+      // Right detail pane
+      detail.innerHTML = '';
+      if (addingCustom) {
+        renderAddCustomProviderPane(detail, async (newId) => {
+          addingCustom = false;
+          state.selectedProviderId = newId;
+          renderStudio();
+          renderInspector();
+        });
+        return;
+      }
+
+      const p = providers.find((x) => x.id === state.selectedProviderId) || providers[0];
+      if (!p) {
+        detail.innerHTML = '<div class="empty-note">暂无服务商配置</div>';
+        return;
+      }
+
+      // Header
+      const head = document.createElement('div');
+      head.className = 'card-head';
+      head.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:16px;font-weight:700;">${MD.escapeHtml(p.name)}</span>
+          <span class="badge badge-builtin">${MD.escapeHtml(PROTOCOL_LABELS[p.protocol] || p.protocol)}</span>
+          ${p.is_active ? '<span class="badge badge-user">当前使用中</span>' : ''}
+        </div>
+        ${!p.builtin ? '<button type="button" class="btn btn-danger btn-sm" data-act="del-provider">删除服务商</button>' : ''}
+      `;
+      const delProvBtn = head.querySelector('[data-act="del-provider"]');
+      if (delProvBtn) {
+        delProvBtn.onclick = async () => {
+          try {
+            state.providersData = await apiFetch(`/v1/providers/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+            state.selectedProviderId = getProviders()[0]?.id || null;
+            toast(`已删除服务商 ${p.name}`, 'ok');
+            renderStudio();
+            renderInspector();
+          } catch (err) {
+            toast(`删除失败：${err.message}`, 'err');
+          }
+        };
+      }
+      detail.appendChild(head);
+
+      // Credentials & Base URL
+      const credSec = document.createElement('div');
+      credSec.className = 'provider-section';
+      credSec.innerHTML = `
+        <div class="form-row" style="justify-content:space-between;">
+          <label class="form-label">API 密钥${p.requires_key ? '' : '（本地服务通常可选）'}</label>
+          <span class="badge ${p.api_key_configured ? 'badge-user' : 'badge-warn'}">${p.api_key_configured ? '已配置 ✓' : '未配置'}</span>
+        </div>
+        <input data-f="api_key" class="input" type="password" autocomplete="new-password" placeholder="${p.api_key_configured ? '已安全保存在 .env，留空保持不变；输入新密钥可覆盖' : '粘贴 API Key（将自动以 0600 权限存入 .env）'}" />
+        <label class="form-label">API 地址（Base URL）</label>
+        <input data-f="base_url" class="input" style="font-family:var(--font-mono);" placeholder="留空使用官方默认地址" />
+        <div class="form-row" style="margin-top:2px;">
+          <button type="button" data-act="save-provider" class="btn btn-primary">保存配置</button>
+          <button type="button" data-act="fetch-models" class="btn">🔍 检测并拉取模型</button>
+        </div>
+      `;
+      const fKey = credSec.querySelector('[data-f="api_key"]');
+      const fBase = credSec.querySelector('[data-f="base_url"]');
+      fBase.value = p.base_url || '';
+
+      credSec.querySelector('[data-act="save-provider"]').onclick = async () => {
+        try {
+          state.providersData = await apiFetch(`/v1/providers/${encodeURIComponent(p.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              base_url: fBase.value.trim(),
+              api_key: fKey.value.trim() || null,
+            }),
+          });
+          fKey.value = '';
+          toast(`已保存 ${p.name} 配置`, 'ok');
+          renderStudio();
+          renderInspector();
+        } catch (err) {
+          toast(`保存失败：${err.message}`, 'err');
+        }
+      };
+
+      const fetchBtn = credSec.querySelector('[data-act="fetch-models"]');
+      fetchBtn.onclick = async () => {
+        fetchBtn.disabled = true;
+        fetchBtn.textContent = '检测中...';
+        try {
+          const res = await apiFetch(`/v1/providers/${encodeURIComponent(p.id)}/fetch-models`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              base_url: fBase.value.trim(),
+              api_key: fKey.value.trim() || null,
+            }),
+          });
+          fetchedResult = res;
+          toast(`连通成功（${res.latency_ms}ms），发现 ${res.count} 个模型`, 'ok');
+          renderStudio();
+        } catch (err) {
+          toast(err.message, 'err');
+        } finally {
+          fetchBtn.disabled = false;
+          fetchBtn.textContent = '🔍 检测并拉取模型';
+        }
+      };
+      detail.appendChild(credSec);
+
+      // Fetched remote models picker (if available)
+      if (fetchedResult && fetchedResult.models?.length) {
+        const fetchedBox = document.createElement('div');
+        fetchedBox.className = 'fetched-box';
+        const existingSet = new Set(p.models || []);
+        const newOnes = fetchedResult.models.filter((m) => !existingSet.has(m));
+        fetchedBox.innerHTML = `
+          <div class="card-head">
+            <span class="form-label">远端发现 ${fetchedResult.count} 个模型（${fetchedResult.latency_ms}ms），点击添加：</span>
+            ${newOnes.length ? '<button type="button" class="btn btn-sm" data-act="add-all">全部添加</button>' : '<span class="badge badge-user">已全部添加</span>'}
+          </div>
+          <div class="fetched-chips"></div>
+        `;
+        const chipsWrap = fetchedBox.querySelector('.fetched-chips');
+        fetchedResult.models.slice(0, 60).forEach((mid) => {
+          const already = existingSet.has(mid);
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `btn btn-sm ${already ? '' : 'btn-primary'}`;
+          btn.disabled = already;
+          btn.textContent = already ? `${mid} ✓` : `＋ ${mid}`;
+          btn.onclick = async () => {
+            await saveProviderModels(p, [...(p.models || []), mid]);
+            renderStudio();
+          };
+          chipsWrap.appendChild(btn);
+        });
+        const addAllBtn = fetchedBox.querySelector('[data-act="add-all"]');
+        if (addAllBtn) {
+          addAllBtn.onclick = async () => {
+            await saveProviderModels(p, [...(p.models || []), ...newOnes]);
+            renderStudio();
+          };
+        }
+        detail.appendChild(fetchedBox);
+      }
+
+      // Advanced params (collapsed by default)
+      const adv = document.createElement('details');
+      adv.className = 'advanced-box';
+      adv.innerHTML = `
+        <summary>高级生成参数（Temperature / Max Tokens / Reasoning / Fallbacks）</summary>
+        <div class="form-grid" style="margin-top:10px;">
+          <div class="form-row">
+            <div style="flex:1;">
+              <label class="form-label">Temperature</label>
+              <input data-adv="temperature" class="input" type="number" min="0" max="2" step="0.1" placeholder="默认" />
+            </div>
+            <div style="flex:1;">
+              <label class="form-label">Max Tokens</label>
+              <input data-adv="max_tokens" class="input" type="number" min="1" step="1" placeholder="默认" />
+            </div>
+            <div style="flex:1;">
+              <label class="form-label">Reasoning</label>
+              <select data-adv="reasoning_effort" class="select">
+                <option value="">默认</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+          </div>
+          <label class="form-label">备用模型 Fallbacks（逗号分隔，如 openai:mimo-v2.6-flash）</label>
+          <input data-adv="fallbacks" class="input" style="font-family:var(--font-mono);" placeholder="留空表示不启用" />
+        </div>
+      `;
+      const advTemp = adv.querySelector('[data-adv="temperature"]');
+      const advMax = adv.querySelector('[data-adv="max_tokens"]');
+      const advReason = adv.querySelector('[data-adv="reasoning_effort"]');
+      const advFallbacks = adv.querySelector('[data-adv="fallbacks"]');
+      advTemp.value = active.temperature !== null && active.temperature !== undefined ? String(active.temperature) : '';
+      advMax.value = active.max_tokens !== null && active.max_tokens !== undefined ? String(active.max_tokens) : '';
+      advReason.value = active.reasoning_effort || '';
+      advFallbacks.value = (active.fallbacks || []).join(', ');
+
+      const getAdvParams = () => ({
+        temperature: advTemp.value.trim() !== '' ? Number(advTemp.value) : null,
+        max_tokens: advMax.value.trim() !== '' ? Number(advMax.value) : null,
+        reasoning_effort: advReason.value.trim() || null,
+        fallbacks: advFallbacks.value
           .split(/[,\n]/)
           .map((s) => s.trim())
           .filter(Boolean),
-        temperature: fTemp.value.trim() !== '' ? Number(fTemp.value) : null,
-        max_tokens: fMax.value.trim() !== '' ? Number(fMax.value) : null,
-        reasoning_effort: fEffort.value.trim() || null,
-      };
-      saveBtn.disabled = true;
-      saveBtn.textContent = '热切换中...';
-      try {
-        const updated = await apiFetch('/v1/model', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        state.modelData = updated;
-        fSecret.value = '';
-        toast(updated.message || `已切换模型为 ${updated.primary}`, 'ok');
-        await refreshAll();
-        if (onSaved) onSaved(updated);
-      } catch (err) {
-        toast(`保存失败：${err.message}`, 'err');
-      } finally {
-        saveBtn.disabled = false;
-        saveBtn.textContent = '保存并热切换模型';
-      }
-    };
-    return wrap;
-  }
+      });
 
-  function openModelConfigModal() {
+      // Models list
+      const modelSec = document.createElement('div');
+      modelSec.className = 'provider-section';
+      modelSec.innerHTML = `<label class="form-label">模型列表（点击「启用」立即热切换）</label><div class="model-list"></div>`;
+      const mList = modelSec.querySelector('.model-list');
+      (p.models || []).forEach((mid) => {
+        const isCurrent = p.is_active && active.model_id === mid;
+        const row = document.createElement('div');
+        row.className = `model-row ${isCurrent ? 'active' : ''}`;
+        row.innerHTML = `
+          <span class="model-row-id">${MD.escapeHtml(mid)}</span>
+          <div class="model-row-actions">
+            ${isCurrent ? '<span class="badge badge-user">使用中 ✓</span>' : '<button type="button" class="btn btn-primary btn-sm" data-act="use">启用</button>'}
+            <button type="button" class="btn btn-sm" data-act="rm" title="移除模型">✕</button>
+          </div>
+        `;
+        const useBtn = row.querySelector('[data-act="use"]');
+        if (useBtn) {
+          useBtn.onclick = async () => {
+            useBtn.disabled = true;
+            useBtn.textContent = '切换中...';
+            try {
+              // Persist any unsaved base_url / api_key edits first
+              if (fKey.value.trim() || fBase.value.trim() !== (p.base_url || '')) {
+                await apiFetch(`/v1/providers/${encodeURIComponent(p.id)}`, {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    base_url: fBase.value.trim(),
+                    api_key: fKey.value.trim() || null,
+                  }),
+                });
+                fKey.value = '';
+              }
+              const res = await apiFetch(`/v1/providers/${encodeURIComponent(p.id)}/activate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model_id: mid, ...getAdvParams() }),
+              });
+              state.providersData = res;
+              toast(res.message || `已切换到 ${mid}`, 'ok');
+              await loadStatus();
+              renderStudio();
+              renderInspector();
+            } catch (err) {
+              toast(err.message, 'err');
+              useBtn.disabled = false;
+              useBtn.textContent = '启用';
+            }
+          };
+        }
+        row.querySelector('[data-act="rm"]').onclick = async () => {
+          const next = (p.models || []).filter((x) => x !== mid);
+          await saveProviderModels(p, next);
+          renderStudio();
+        };
+        mList.appendChild(row);
+      });
+
+      const addModelRow = document.createElement('div');
+      addModelRow.className = 'form-row';
+      addModelRow.innerHTML = `
+        <input data-f="new_model" class="input" style="font-family:var(--font-mono);" placeholder="手动输入模型 ID（如 gpt-4.1 / qwen-max）" />
+        <button type="button" data-act="add-model" class="btn" style="white-space:nowrap;">＋ 添加</button>
+      `;
+      const doAddModel = async () => {
+        const val = addModelRow.querySelector('[data-f="new_model"]').value.trim();
+        if (!val) return;
+        await saveProviderModels(p, [...(p.models || []), val]);
+        renderStudio();
+      };
+      addModelRow.querySelector('[data-act="add-model"]').onclick = doAddModel;
+      addModelRow.querySelector('[data-f="new_model"]').onkeydown = (e) => {
+        if (e.key === 'Enter') doAddModel();
+      };
+      modelSec.appendChild(addModelRow);
+
+      detail.appendChild(modelSec);
+      detail.appendChild(adv);
+    };
+
+    renderStudio();
     openModal({
-      title: '模型与 API 端点配置',
-      bodyEl: createModelConfigForm(() => closeModal()),
-      footerButtons: [{ label: '关闭', onClick: closeModal }],
+      title: '模型服务商配置',
+      bodyEl: studio,
+      wide: true,
+      footerButtons: [{ label: '完成', cls: 'btn-primary', onClick: closeModal }],
     });
   }
 
+  async function saveProviderModels(provider, models) {
+    try {
+      state.providersData = await apiFetch(`/v1/providers/${encodeURIComponent(provider.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ models }),
+      });
+    } catch (err) {
+      toast(`更新模型列表失败：${err.message}`, 'err');
+    }
+  }
+
+  function renderAddCustomProviderPane(container, onCreated) {
+    container.innerHTML = `
+      <div style="font-size:16px;font-weight:700;">添加自定义服务商</div>
+      <div class="form-grid">
+        <label class="form-label">服务商名称</label>
+        <input data-c="name" class="input" placeholder="例如：OpenRouter / SiliconFlow / 公司中转" />
+        <label class="form-label">API 协议类型</label>
+        <select data-c="protocol" class="select">
+          <option value="openai">OpenAI 兼容（绝大多数中转/国产模型）</option>
+          <option value="anthropic">Anthropic 协议</option>
+          <option value="google_genai">Google Gemini 协议</option>
+        </select>
+        <label class="form-label">API 地址（Base URL）</label>
+        <input data-c="base_url" class="input" style="font-family:var(--font-mono);" placeholder="https://openrouter.ai/api/v1" />
+        <label class="form-label">API 密钥（可选，自动安全写入 .env）</label>
+        <input data-c="api_key" class="input" type="password" autocomplete="new-password" placeholder="粘贴 API Key" />
+        <label class="form-label">初始模型列表（逗号分隔，可稍后再拉取）</label>
+        <input data-c="models" class="input" style="font-family:var(--font-mono);" placeholder="例如：deepseek/deepseek-r1, openai/gpt-4o" />
+        <button type="button" data-act="create-prov" class="btn btn-primary" style="margin-top:4px;">创建服务商</button>
+      </div>
+    `;
+    container.querySelector('[data-act="create-prov"]').onclick = async () => {
+      const name = container.querySelector('[data-c="name"]').value.trim();
+      const protocol = container.querySelector('[data-c="protocol"]').value;
+      const base_url = container.querySelector('[data-c="base_url"]').value.trim();
+      const api_key = container.querySelector('[data-c="api_key"]').value.trim() || null;
+      const models = container
+        .querySelector('[data-c="models"]')
+        .value.split(/[,\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!name) return toast('请输入服务商名称', 'err');
+      try {
+        const res = await apiFetch('/v1/providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, protocol, base_url, api_key, models }),
+        });
+        state.providersData = res;
+        toast(`已添加服务商 ${name}`, 'ok');
+        await onCreated(res.provider_id);
+      } catch (err) {
+        toast(`创建失败：${err.message}`, 'err');
+      }
+    };
+  }
+
   function renderSystemTab(container) {
+    const pData = state.providersData;
+    const active = pData?.active || {};
+    const providers = pData?.providers || [];
+    const activeProv = providers.find((p) => p.id === active.provider_id);
+
     const modelCard = document.createElement('div');
     modelCard.className = 'card';
-    modelCard.innerHTML = `<div class="card-head"><span class="card-title">模型配置（支持热切换）</span><span class="badge badge-builtin">config.yaml + .env</span></div>`;
-    modelCard.appendChild(createModelConfigForm());
+    modelCard.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">当前模型</span>
+        <span class="badge ${active.api_key_configured ? 'badge-user' : 'badge-warn'}">${active.api_key_configured ? '密钥已就绪 ✓' : '未配置密钥'}</span>
+      </div>
+      <div class="entry-item">
+        <div class="form-label">${MD.escapeHtml(activeProv ? activeProv.name : '当前端点')}</div>
+        <div class="entry-text" style="font-family:var(--font-mono);font-weight:600;">${MD.escapeHtml(active.model_id || state.statusData?.model || '-')}</div>
+        ${active.base_url ? `<div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">${MD.escapeHtml(active.base_url)}</div>` : ''}
+      </div>
+      <div class="form-row">
+        <select id="quick-model-select" class="select" style="flex:1;"></select>
+        <button id="open-provider-studio-btn" class="btn btn-primary" style="white-space:nowrap;">⚙ 管理</button>
+      </div>
+    `;
+    const sel = modelCard.querySelector('#quick-model-select');
+    providers.forEach((p) => {
+      if (!p.models?.length) return;
+      const group = document.createElement('optgroup');
+      group.label = `${p.name}${p.api_key_configured || !p.requires_key ? '' : ' (未配密钥)'}`;
+      p.models.forEach((mid) => {
+        const opt = document.createElement('option');
+        opt.value = `${p.id}::${mid}`;
+        opt.textContent = mid;
+        if (p.id === active.provider_id && mid === active.model_id) opt.selected = true;
+        group.appendChild(opt);
+      });
+      sel.appendChild(group);
+    });
+    sel.onchange = async () => {
+      const [pid, mid] = sel.value.split('::');
+      if (!pid || !mid) return;
+      try {
+        const res = await apiFetch(`/v1/providers/${encodeURIComponent(pid)}/activate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model_id: mid }),
+        });
+        state.providersData = res;
+        toast(res.message || `已切换到 ${mid}`, 'ok');
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, 'err');
+        renderInspector();
+      }
+    };
+    modelCard.querySelector('#open-provider-studio-btn').onclick = openProviderStudioModal;
     container.appendChild(modelCard);
 
     const st = state.statusData;
-    if (!st) {
-      return;
-    }
+    if (!st) return;
     const u = st.usage || {};
     const statsCard = document.createElement('div');
     statsCard.className = 'card';
@@ -1343,9 +1631,9 @@
     } catch (_) {}
   }
 
-  async function loadModel() {
+  async function loadProviders() {
     try {
-      state.modelData = await apiFetch('/v1/model');
+      state.providersData = await apiFetch('/v1/providers');
     } catch (_) {}
   }
 
@@ -1381,7 +1669,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadStatus(), loadModel(), loadMemory(), loadSkills(), loadCron(), loadSessions()]);
+    await Promise.all([loadStatus(), loadProviders(), loadMemory(), loadSkills(), loadCron(), loadSessions()]);
     renderInspector();
   }
 
@@ -1404,8 +1692,8 @@
       $('toggle-right-btn').classList.toggle('active');
     };
 
-    $('status-model').onclick = openModelConfigModal;
-    $('model-cfg-btn').onclick = openModelConfigModal;
+    $('status-model').onclick = openProviderStudioModal;
+    $('model-cfg-btn').onclick = openProviderStudioModal;
 
     $('auth-btn').onclick = () => {
       const wrap = document.createElement('div');

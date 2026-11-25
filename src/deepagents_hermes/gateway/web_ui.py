@@ -21,6 +21,12 @@ from deepagents_hermes.config import (
     set_env_secret,
 )
 from deepagents_hermes.cron import CronStore
+from deepagents_hermes.gateway.providers import (
+    ProviderProtocol,
+    ProviderStore,
+    fetch_remote_models,
+    split_model_spec,
+)
 from deepagents_hermes.gateway.router import SessionRouter
 from deepagents_hermes.memory import ENTRY_DELIMITER
 from deepagents_hermes.skills import SkillManager
@@ -100,6 +106,44 @@ class ModelUpdateRequest(BaseModel):
     base_url: str | None = None
     api_key_env: str | None = None
     api_key_value: str | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1)
+    reasoning_effort: str | None = None
+
+
+class ProviderCreateRequest(BaseModel):
+    """Payload for `POST /v1/providers`."""
+
+    name: str = Field(min_length=1)
+    protocol: ProviderProtocol = "openai"
+    base_url: str = ""
+    api_key: str | None = None
+    models: list[str] = Field(default_factory=list)
+
+
+class ProviderUpdateRequest(BaseModel):
+    """Payload for `PUT /v1/providers/{provider_id}`."""
+
+    name: str | None = None
+    protocol: ProviderProtocol | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    models: list[str] | None = None
+
+
+class ProviderFetchModelsRequest(BaseModel):
+    """Optional override credentials for testing/fetching models before saving."""
+
+    base_url: str | None = None
+    api_key: str | None = None
+    protocol: ProviderProtocol | None = None
+
+
+class ProviderActivateRequest(BaseModel):
+    """Payload for `POST /v1/providers/{provider_id}/activate`."""
+
+    model_id: str = Field(min_length=1)
+    fallbacks: list[str] = Field(default_factory=list)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     reasoning_effort: str | None = None
@@ -187,6 +231,37 @@ def _model_payload(router: SessionRouter) -> dict[str, Any]:
     }
 
 
+def _providers_payload(router: SessionRouter, store: ProviderStore) -> dict[str, Any]:
+    paths = router.runtime.paths
+    active_model = router.runtime.config.model
+    env_secrets = load_env_secrets(paths)
+    entries = store.list_providers(active_model)
+    matched = store.match_provider(entries, active_model)
+    active_provider_id = matched.id if matched is not None else None
+    _, active_model_id = split_model_spec(active_model.primary)
+
+    items: list[dict[str, Any]] = []
+    for entry in entries:
+        key_configured = bool(
+            os.environ.get(entry.api_key_env) or env_secrets.get(entry.api_key_env)
+        )
+        items.append(
+            {
+                **entry.model_dump(mode="json"),
+                "api_key_configured": key_configured,
+                "is_active": entry.id == active_provider_id,
+            }
+        )
+    return {
+        "providers": items,
+        "active": {
+            "provider_id": active_provider_id,
+            "model_id": active_model_id,
+            **_model_payload(router),
+        },
+    }
+
+
 def mount_web_ui(
     app: FastAPI,
     router: SessionRouter,
@@ -202,6 +277,9 @@ def mount_web_ui(
     def _get_cron_store() -> CronStore:
         paths = router.runtime.paths
         return cron_store or CronStore(paths.cron_jobs_file, paths.cron_outputs_dir)
+
+    def _get_provider_store() -> ProviderStore:
+        return ProviderStore(router.runtime.paths.home / "providers.json")
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def web_index() -> HTMLResponse:
@@ -317,6 +395,147 @@ def mount_web_ui(
             ) from exc
 
         return {"message": f"模型配置已保存并热切换为 {applied.primary}", **_model_payload(router)}
+
+    @app.get("/v1/providers", dependencies=auth_dep)
+    async def list_providers_api() -> dict[str, Any]:
+        return _providers_payload(router, _get_provider_store())
+
+    @app.post("/v1/providers", dependencies=auth_dep)
+    async def create_provider_api(req: ProviderCreateRequest) -> dict[str, Any]:
+        store = _get_provider_store()
+        try:
+            entry = store.create_provider(
+                name=req.name,
+                protocol=req.protocol,
+                base_url=req.base_url,
+                models=req.models,
+            )
+            if req.api_key and req.api_key.strip():
+                set_env_secret(router.runtime.paths, entry.api_key_env, req.api_key.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return {"provider_id": entry.id, **_providers_payload(router, store)}
+
+    @app.put("/v1/providers/{provider_id}", dependencies=auth_dep)
+    async def update_provider_api(provider_id: str, req: ProviderUpdateRequest) -> dict[str, Any]:
+        store = _get_provider_store()
+        try:
+            updated = store.update_provider(
+                provider_id,
+                name=req.name,
+                protocol=req.protocol,
+                base_url=req.base_url,
+                models=req.models,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Provider '{provider_id}' not found.",
+            )
+        if req.api_key and req.api_key.strip():
+            try:
+                set_env_secret(router.runtime.paths, updated.api_key_env, req.api_key.strip())
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+                ) from exc
+        return {"message": f"已保存服务商 {updated.name}", **_providers_payload(router, store)}
+
+    @app.delete("/v1/providers/{provider_id}", dependencies=auth_dep)
+    async def delete_provider_api(provider_id: str) -> dict[str, Any]:
+        store = _get_provider_store()
+        try:
+            removed = store.delete_provider(provider_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if not removed:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Provider '{provider_id}' not found.",
+            )
+        return {"deleted": True, **_providers_payload(router, store)}
+
+    @app.post("/v1/providers/{provider_id}/fetch-models", dependencies=auth_dep)
+    async def fetch_provider_models_api(
+        provider_id: str,
+        req: ProviderFetchModelsRequest | None = None,
+    ) -> dict[str, Any]:
+        store = _get_provider_store()
+        entry = store.get_provider(provider_id, router.runtime.config.model)
+        if entry is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Provider '{provider_id}' not found.",
+            )
+        env_secrets = load_env_secrets(router.runtime.paths)
+        api_key = (
+            (req.api_key.strip() if req and req.api_key else None)
+            or os.environ.get(entry.api_key_env)
+            or env_secrets.get(entry.api_key_env)
+        )
+        base_url = req.base_url.strip() if req and req.base_url is not None else entry.base_url
+        protocol = req.protocol if req and req.protocol is not None else entry.protocol
+        try:
+            models, latency_ms = await fetch_remote_models(
+                protocol=protocol,
+                base_url=base_url,
+                api_key=api_key,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"拉取模型列表失败：{exc}",
+            ) from exc
+        return {"models": models, "latency_ms": latency_ms, "count": len(models)}
+
+    @app.post("/v1/providers/{provider_id}/activate", dependencies=auth_dep)
+    async def activate_provider_model_api(
+        provider_id: str,
+        req: ProviderActivateRequest,
+    ) -> dict[str, Any]:
+        store = _get_provider_store()
+        entry = store.get_provider(provider_id, router.runtime.config.model)
+        if entry is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Provider '{provider_id}' not found.",
+            )
+        model_id = req.model_id.strip()
+        if not model_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="模型 ID 不能为空。"
+            )
+        primary = f"{entry.protocol}:{model_id}"
+        new_model_cfg = ModelConfig(
+            primary=primary,
+            fallbacks=[fb.strip() for fb in req.fallbacks if fb.strip()],
+            base_url=entry.base_url.strip() or None,
+            api_key_env=entry.api_key_env,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+            reasoning_effort=req.reasoning_effort.strip() if req.reasoning_effort else None,
+        )
+        try:
+            applied = router.runtime.update_model_config(new_model_cfg)
+            if router.webhook_runtime is not None:
+                router.webhook_runtime.update_model_config(applied)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"模型热切换失败：{exc}",
+            ) from exc
+
+        if model_id not in entry.models:
+            store.update_provider(provider_id, models=[*entry.models, model_id])
+        paths = router.runtime.paths
+        persisted = load_config(paths).model_copy(update={"model": applied})
+        save_config(paths, persisted)
+        return {
+            "message": f"已切换到 {entry.name} / {model_id}",
+            **_providers_payload(router, store),
+        }
 
     @app.get("/v1/memory", dependencies=auth_dep)
     async def inspector_memory() -> dict[str, Any]:

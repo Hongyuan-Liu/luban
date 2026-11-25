@@ -67,7 +67,7 @@
 | **Cron 定时任务** | `CronPage` + `ScheduleBuilder` + `AutomationBlueprints` + 手动触发/运行日志 | **定时**标签页：新建（含常用周期快捷按钮）、启停切换、删除 | 🔄 不一样 | 已具备基础 CRUD；尚未接入网页端“立即触发一次”和历史输出日志浏览。 |
 | **系统状态与用量分析** | `SystemPage` + `AnalyticsPage`（图表趋势） | **系统**标签页：累计 Token/缓存命中/工具调用统计卡片 + 模型/Toolsets/审批策略总览 | 🔄 不一样 | 以关键指标卡片展示，无时间序列图表。 |
 | **主题与国际化（i18n）** | `ThemeSwitcher`（多套主题）+ `LanguageSwitcher`（多语言） | 明暗双主题切换（Dark / Light），全中文界面 | 🔄 不一样 | 无多语言切换器与多套自定义皮肤。 |
-| **模型 / API 端点在线配置** | `ModelsPage` + `OAuthLoginModal` + `ModelPickerDialog`（含 OAuth 登录） | 顶部 `⚙ 模型` 弹窗 + **系统**页在线模型表单（`GET/PUT /v1/model`，支持常用预设、主/备模型、`base_url`、生成参数与只写不回显的 `.env` 密钥更新，保存即热切换运行时） | 🔄 不一样 | 支持任意 OpenAI/Anthropic/Gemini 兼容端点热切换与 `0600` `.env` 落盘，不含 OAuth 登录流。 |
+| **模型 / 服务商在线配置** | `ModelsPage` + `OAuthLoginModal` + `ModelPickerDialog`（含 OAuth 登录） | Cherry Studio 风格「服务商 → 模型列表」双栏弹窗 + **系统**页快捷模型下拉（`/v1/providers` 全套 CRUD、远端 `/models` 连通性检测与拉取、一键热切换，密钥自动按服务商写入 `0600` `.env` 且不回显） | 🔄 不一样 | 零环境变量心智负担，支持内置/自定义服务商与远端模型发现；不含 OAuth 登录流。 |
 | **通用 `config.yaml` / `.env` 全量编辑器** | `ConfigPage` + `EnvPage` + `ToolsetConfigDrawer` | 仅开放模型配置写接口，其余配置在“系统”页只读展示 | ⬜ 未实现 | 其余行为配置通过 CLI `config set` 或手动编辑 `config.yaml` 管理。 |
 | **Profile / MCP / IM 通道 / Webhook 管理页** | `ProfilesPage` + `ProfileBuilderPage` + `McpPage` + `ChannelsPage` + `PairingPage` + `WebhooksPage` | — | ⬜ 未实现 | 当前通过 CLI 子命令管理（`profile` / `gateway`）。 |
 | **工作区文件浏览器 / Git / 实时日志 / Web 终端 / 插件市场** | `FilesPage` + `web_git.py` + `LogsPage` + `HermesConsoleModal` + `PluginsPage` + `DocsPage` | — | ⬜ 未实现 | 属于重型 IDE/运维控制台能力，未纳入轻量工作台范围。 |

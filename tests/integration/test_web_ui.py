@@ -279,6 +279,41 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                 assert (paths.env_file.stat().st_mode & 0o777) == 0o600
                 assert runtimes.runtime.config.model.primary == "openai:gpt-4o-mini"
                 assert runtimes.webhook_runtime.config.model.primary == "openai:gpt-4o-mini"
+
+                # 10. Cherry Studio-style Providers CRUD + Activate
+                assert client.get("/v1/providers").status_code == 401
+                p_list = client.get("/v1/providers", headers=headers)
+                assert p_list.status_code == 200
+                assert any(p["id"] == "mimo" for p in p_list.json()["providers"])
+
+                p_created = client.post(
+                    "/v1/providers",
+                    headers=headers,
+                    json={
+                        "name": "My Proxy",
+                        "protocol": "openai",
+                        "base_url": "http://127.0.0.1:9998/v1",
+                        "api_key": "sk-custom-proxy-secret-999",
+                        "models": ["proxy-pro"],
+                    },
+                )
+                assert p_created.status_code == 200
+                pid = p_created.json()["provider_id"]
+                assert "sk-custom-proxy-secret-999" not in p_created.text
+                assert "sk-custom-proxy-secret-999" in paths.env_file.read_text(encoding="utf-8")
+
+                p_activated = client.post(
+                    f"/v1/providers/{pid}/activate",
+                    headers=headers,
+                    json={"model_id": "proxy-pro", "temperature": 0.2},
+                )
+                assert p_activated.status_code == 200
+                assert p_activated.json()["active"]["primary"] == "openai:proxy-pro"
+                assert runtimes.runtime.config.model.primary == "openai:proxy-pro"
+
+                # Builtin provider delete is rejected; custom provider delete succeeds
+                assert client.delete("/v1/providers/mimo", headers=headers).status_code == 400
+                assert client.delete(f"/v1/providers/{pid}", headers=headers).status_code == 200
             finally:
                 runtimes.close()
                 archive.close()
