@@ -100,8 +100,10 @@ def build_default_subagents(
     researcher: SubAgent = {
         "name": "researcher",
         "description": (
-            "Isolated read-only researcher for inspecting workspace files, "
-            "searching archived sessions, and fetching public web pages."
+            "Isolated read-only researcher for broad, independent multi-source research "
+            "(archived session history or public web docs). Do NOT use for routine local "
+            "code reading, single-repo debugging, or looking up upstream PRs when working "
+            "directly in a local repository."
         ),
         "system_prompt": (
             "You are a focused read-only research subagent. Investigate the workspace, "
