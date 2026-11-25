@@ -1,0 +1,14 @@
+{
+  "subset": "evals/swebench/subsets/retest_6.json",
+  "subset_name": "retest_6",
+  "count": 6,
+  "agents": [
+    "deepagents_hermes"
+  ],
+  "model": "mimo-v2.6-pro",
+  "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+  "timeout_s": 360,
+  "max_turns": 40,
+  "workers": 3,
+  "started_at": "2026-11-25T07:17:15.761570+00:00"
+}

@@ -98,6 +98,12 @@
 2. **超时场景下 `archive.sqlite` 遥测为 0**：
    - `SessionArchiveMiddleware` 目前在整轮结束（`after_agent`）统一写库，因此被外部 `SIGKILL` 超时中断的题目未记录中途 Token/工具调用；而原版 `hermes_orig` 每步增量写 `state.db`。后续可在 `after_model` 钩子增加增量落盘以提升长任务可观测性。
 
+### 4.4 深度 Debug 追踪：为什么原版独胜的 4 题 `deepagents_hermes` 没在 360s 内出补丁？
+对原版独胜 4 题 + `psf/requests` 2 题做逐工具 Trace 与复测（[`evals/swebench/runs/retest_6/`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/evals/swebench/runs/retest_6/report.md)）后，定位到 **3 个 `deepagents` SDK 底座级差异**（仅靠微调 System Prompt 无法完全消除）：
+1. **SDK `grep` 仅支持字面量匹配**：`deepagents` 内置 `FilesystemMiddleware.grep` 不支持正则，模型习惯性传 `|`（如 `ValueError|assert `）稳定踩空，单题白费 2~5 轮（实测 `flask-4045` 在 58s~123s 浪费 65s）；原版 `search_files` 底层直接用 `rg` 原生支持正则。
+2. **SDK `SubAgentMiddleware` 诱导嵌套委派**：只要挂载 `researcher` 子 Agent，SDK 注入的 `task` 工具长说明仍会诱导推理模型派子 Agent 去“查上游 PR”（`flask-4045` 在 168s 已定位完代码，216s 突然派 `researcher` 直接烧光剩余 140s 超时）。
+3. **14 层中间件 Prompt 体积与首轮延迟**：在 360s 紧时间窗内，原版能跑 24~29 次工具调用并早早落盘补丁，而 `deepagents_hermes` 首轮高达 ~58s，少跑 5~8 轮导致来不及 `edit_file` 即被超时截断。若要真正消除这一差距，需要**工具层改造**（替换支持正则的 `grep` 工具 + 在纯编码模式下按需关闭 `researcher` 子 Agent）并适当放宽超时。
+
 ---
 
 ## 5. 是否扩跑 SWE-bench Lite 全量（300 题）的决策建议
