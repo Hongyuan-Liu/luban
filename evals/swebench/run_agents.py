@@ -173,14 +173,15 @@ security:
 
 
 def _read_da_usage(home_dir: Path) -> dict[str, int]:
-    db_path = home_dir / "archive.sqlite"
-    if not db_path.is_file():
+    candidates = [home_dir / "state" / "archive.sqlite", home_dir / "archive.sqlite"]
+    db_path = next((p for p in candidates if p.is_file()), None)
+    if db_path is None:
         return {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "tool_calls": 0}
     try:
         conn = sqlite3.connect(str(db_path))
         row = conn.execute(
             "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), "
-            "COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(tool_call_count),0) "
+            "COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(tool_calls),0) "
             "FROM sessions"
         ).fetchone()
         conn.close()
