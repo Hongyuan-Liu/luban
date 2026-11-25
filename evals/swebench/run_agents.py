@@ -481,17 +481,40 @@ def main() -> None:
                 max_turns=args.max_turns,
             )
             with _WRITE_LOCK:
-                with _pred_file.open("a", encoding="utf-8") as pf:
-                    pf.write(json.dumps(pred, ensure_ascii=False) + "\n")
-                with _tel_file.open("a", encoding="utf-8") as tf:
-                    tf.write(json.dumps(tel, ensure_ascii=False) + "\n")
+                err_blob = f"{tel.get('stderr_tail', '')}\n{tel.get('stdout_tail', '')}".lower()
+                is_quota_429 = tel["rc"] != 0 and ("429" in err_blob and "quota" in err_blob)
+                if not is_quota_429:
+                    with _pred_file.open("a", encoding="utf-8") as pf:
+                        pf.write(json.dumps(pred, ensure_ascii=False) + "\n")
+                    with _tel_file.open("a", encoding="utf-8") as tf:
+                        tf.write(json.dumps(tel, ensure_ascii=False) + "\n")
+            tel["_quota_429"] = is_quota_429
             return tel
 
+        consecutive_429 = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
             futs = {pool.submit(_worker, inst): inst["instance_id"] for inst in pending}
             done_cnt = len(completed)
             for fut in concurrent.futures.as_completed(futs):
                 tel = fut.result()
+                if tel.get("_quota_429"):
+                    consecutive_429 += 1
+                    print(
+                        f"[{agent}] {tel['instance_id']} -> SKIPPED (HTTP 429 quota exhausted; "
+                        f"not recorded so --resume will retry)",
+                        flush=True,
+                    )
+                    if consecutive_429 >= max(3, args.workers):
+                        print(
+                            f"\n[STOP] Detected {consecutive_429} consecutive HTTP 429 quota "
+                            "exhausted errors. Stopping cleanly; re-run with --resume after quota resets.",
+                            flush=True,
+                        )
+                        for pending_fut in futs:
+                            pending_fut.cancel()
+                        raise SystemExit(2)
+                    continue
+                consecutive_429 = 0
                 done_cnt += 1
                 status_tag = (
                     "PATCH"
