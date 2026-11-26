@@ -322,8 +322,15 @@ class TerminalUI:
             )
         )
 
-    def print_goodbye(self) -> None:
+    def print_goodbye(self, thread_id: str | None = None) -> None:
         self.console.print(Text("\n再见！会话历史已自动归档。", style="dim #94a3b8"))
+        if thread_id:
+            hint = Text()
+            hint.append("恢复上次会话可用 ", style="dim #94a3b8")
+            hint.append("dhermes -c", style="bold #a5b4fc")
+            hint.append("，或使用以下命令恢复当前会话：\n", style="dim #94a3b8")
+            hint.append(f"  dhermes --resume {thread_id}", style="bold #c7d2fe")
+            self.console.print(hint)
 
     async def select_session(
         self,

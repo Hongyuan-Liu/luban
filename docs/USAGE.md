@@ -46,7 +46,7 @@ dhermes web --port 9000 --workspace /path/to/your/project
 
 ## 3. 交互式 CLI（`dhermes`）与斜杠命令
 
-直接运行 `dhermes` 即可进入当前目录的交互式对话（常用参数：`-w /path` 指定工作区、`-m openai:gpt-4o` 临时指定模型、`--yolo` 自动放行危险命令）。
+直接运行 `dhermes` 即可进入当前目录的交互式对话（常用参数：`-c`/`--continue` 续接最近会话、`-r`/`--resume <thread_id>` 恢复指定会话、`-w /path` 指定工作区、`-m openai:gpt-4o` 临时指定模型、`--yolo` 自动放行危险命令；退出时也会自动打印一键恢复命令）。
 
 - **高危命令审批（HITL）**：默认对 `rm -rf`、`curl | sh` 等高危命令挂起审批：`y` 本次允许 / `s` 本会话记住 / `a` 永久白名单 / `n` 拒绝 / `e` 修改参数；生成中按 `Ctrl+C` 可随时中断当前轮次。
 - **斜杠命令（CLI 与 Web 通用）**：

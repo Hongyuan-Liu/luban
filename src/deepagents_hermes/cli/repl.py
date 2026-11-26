@@ -147,6 +147,18 @@ async def run_repl(
                     get_skills=lambda: cached_skills,
                 )
                 tui.render_banner()
+                if thread_id is not None:
+                    matched = next(
+                        (
+                            s
+                            for s in list_resumable_sessions(runtime.session_archive, limit=50)
+                            if s.thread_id == current_thread_id
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        tr = runtime.session_archive.get_session_transcript(matched.session_id)
+                        tui.render_resumed_session(matched, tr[1] if tr is not None else [])
             else:
                 emit_line(
                     f"DeepAgents-Hermes ready (model={runtime.current_model_name()}, "
@@ -158,9 +170,11 @@ async def run_repl(
                     raw = await tui.prompt_user() if tui is not None else input_fn("\nhermes> ")
                 except EOFError:
                     if tui is not None:
-                        tui.print_goodbye()
+                        tui.print_goodbye(current_thread_id)
                     else:
-                        emit_line("Goodbye.")
+                        emit_line(
+                            f"Goodbye. Resume with: dhermes -c  or  dhermes --resume {current_thread_id}"
+                        )
                     break
                 except KeyboardInterrupt:
                     if tui is not None:
@@ -174,9 +188,11 @@ async def run_repl(
                     continue
                 if stripped.lower() in _EXIT_COMMANDS:
                     if tui is not None:
-                        tui.print_goodbye()
+                        tui.print_goodbye(current_thread_id)
                     else:
-                        emit_line("Goodbye.")
+                        emit_line(
+                            f"Goodbye. Resume with: dhermes -c  or  dhermes --resume {current_thread_id}"
+                        )
                     break
                 if stripped.lower() == "/clear" and tui is not None:
                     tui.clear_screen()

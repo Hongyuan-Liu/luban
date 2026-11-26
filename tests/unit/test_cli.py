@@ -616,3 +616,46 @@ def test_tui_render_resumed_session_displays_banner_and_recent_messages(tmp_path
     assert "Let us refactor auth" in rendered
     assert "Sure, starting with token checks." in rendered
     assert sess.session_id == "sess-1"
+
+    buf_bye = StringIO()
+    tui.console = Console(file=buf_bye, width=100, force_terminal=False)
+    tui.print_goodbye("thread-resumed")
+    bye_text = buf_bye.getvalue()
+    assert "dhermes -c" in bye_text
+    assert "dhermes --resume thread-resumed" in bye_text
+
+
+def test_cli_continue_and_resume_flags_resolve_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    home = tmp_path / "home"
+    paths = resolve_paths(base_dir=home)
+    paths.ensure_dirs()
+    archive = SessionArchive(paths.archive_db)
+    try:
+        archive.create_session("s1", "thread-older-111", source="cli", title="Old")
+        archive.create_session("s2", "thread-latest-222", source="cli", title="Latest")
+    finally:
+        archive.close()
+
+    captured_threads: list[str | None] = []
+
+    async def fake_run_repl(
+        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+    ) -> str:
+        del config, paths, workspace_dir
+        captured_threads.append(kwargs.get("thread_id"))
+        return str(kwargs.get("thread_id") or "thread-new")
+
+    monkeypatch.setattr("deepagents_hermes.cli.app.run_repl", fake_run_repl)
+
+    res_c = runner.invoke(cli, ["-c"], env={"DEEPAGENTS_HERMES_HOME": str(home)})
+    assert res_c.exit_code == 0
+    assert captured_threads[-1] == "thread-latest-222"
+
+    res_r = runner.invoke(
+        cli, ["--resume", "thread-older"], env={"DEEPAGENTS_HERMES_HOME": str(home)}
+    )
+    assert res_r.exit_code == 0
+    assert captured_threads[-1] == "thread-older-111"

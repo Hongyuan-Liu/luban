@@ -39,14 +39,68 @@ from deepagents_hermes.runtime import (
     TurnCompleted,
     TurnError,
 )
-from deepagents_hermes.storage import open_checkpointer
+from deepagents_hermes.runtime.commands import list_resumable_sessions
+from deepagents_hermes.storage import SessionArchive, open_checkpointer
 from deepagents_hermes.tools import MCPLoader
+
+
+def _resolve_startup_thread_id(
+    paths: object,
+    *,
+    thread_id: str | None,
+    resume_target: str | None,
+    continue_last: bool,
+) -> str | None:
+    """Resolve CLI `-c/--continue` or `-r/--resume` flags into a concrete `thread_id`."""
+    if thread_id:
+        return thread_id
+    if not continue_last and not resume_target:
+        return None
+    archive = SessionArchive(paths.archive_db)  # type: ignore[attr-defined]
+    try:
+        sessions = list_resumable_sessions(archive, limit=50)
+    finally:
+        archive.close()
+    if continue_last:
+        if not sessions:
+            raise click.ClickException("暂无可恢复的历史会话，无法使用 -c/--continue。")
+        return str(sessions[0].thread_id)
+    assert resume_target is not None
+    needle = resume_target.strip()
+    for sess in sessions:
+        if (
+            sess.thread_id == needle
+            or sess.session_id == needle
+            or sess.thread_id.startswith(needle)
+            or sess.session_id.startswith(needle)
+        ):
+            return str(sess.thread_id)
+    return needle
 
 
 @click.group(invoke_without_command=True)
 @click.option("--profile", default=None, help="Named configuration profile to use.")
+@click.option(
+    "--continue",
+    "-c",
+    "continue_last",
+    is_flag=True,
+    default=False,
+    help="Resume the most recent conversation.",
+)
+@click.option(
+    "--resume",
+    "-r",
+    default=None,
+    help="Resume a specific conversation by thread ID or prefix.",
+)
 @click.pass_context
-def cli(ctx: click.Context, profile: str | None) -> None:
+def cli(
+    ctx: click.Context,
+    profile: str | None,
+    continue_last: bool,
+    resume: str | None,
+) -> None:
     """DeepAgents-Hermes (`dhermes`) interactive CLI and management interface."""
     try:
         paths = resolve_paths(profile=profile)
@@ -54,7 +108,7 @@ def cli(ctx: click.Context, profile: str | None) -> None:
         raise click.ClickException(str(exc)) from exc
     ctx.obj = CliContext(profile=profile, paths=paths)
     if ctx.invoked_subcommand is None:
-        ctx.invoke(chat)
+        ctx.invoke(chat, continue_last=continue_last, resume=resume)
 
 
 @cli.command("chat")
@@ -67,6 +121,20 @@ def cli(ctx: click.Context, profile: str | None) -> None:
 )
 @click.option("--model", "-m", default=None, help="Override chat model specification.")
 @click.option("--thread-id", "-t", default=None, help="Resume or start with a specific thread ID.")
+@click.option(
+    "--continue",
+    "-c",
+    "continue_last",
+    is_flag=True,
+    default=False,
+    help="Resume the most recent conversation.",
+)
+@click.option(
+    "--resume",
+    "-r",
+    default=None,
+    help="Resume a specific conversation by thread ID or prefix.",
+)
 @click.option("--personality", "-p", default=None, help="Active assistant personality.")
 @click.option("--yolo", is_flag=True, default=False, help="Auto-approve dangerous commands.")
 @click.pass_context
@@ -75,11 +143,19 @@ def chat(
     workspace: Path | None,
     model: str | None,
     thread_id: str | None,
+    continue_last: bool,
+    resume: str | None,
     personality: str | None,
     yolo: bool,
 ) -> None:
     """Start an interactive Hermes REPL session."""
     paths = get_cli_context(ctx).paths
+    resolved_thread = _resolve_startup_thread_id(
+        paths,
+        thread_id=thread_id,
+        resume_target=resume,
+        continue_last=continue_last,
+    )
     apply_env_secrets(paths)
     config = with_model_override(load_config(paths), model)
     setup_logging(paths)
@@ -89,7 +165,7 @@ def chat(
             config,
             paths,
             workspace or Path.cwd(),
-            thread_id=thread_id,
+            thread_id=resolved_thread,
             personality=personality,
             approval_mode_override=approval_override,
         )
