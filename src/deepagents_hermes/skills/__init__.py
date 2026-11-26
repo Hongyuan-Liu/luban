@@ -2,8 +2,11 @@
 
 from deepagents_hermes.skills.installer import (
     SkillInstallReport,
+    derive_pack_name,
     discover_skill_dirs,
     install_skills_from_source,
+    list_installed_packs,
+    remove_skill_or_pack,
     resolve_skill_source,
 )
 from deepagents_hermes.skills.manager import (
@@ -23,7 +26,10 @@ __all__ = [
     "SkillInstallReport",
     "SkillManager",
     "SkillResult",
+    "derive_pack_name",
     "discover_skill_dirs",
     "install_skills_from_source",
+    "list_installed_packs",
+    "remove_skill_or_pack",
     "resolve_skill_source",
 ]

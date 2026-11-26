@@ -9,7 +9,12 @@ import click
 from deepagents_hermes.agent import BUILTIN_SKILLS_DIR
 from deepagents_hermes.cli.commands import get_cli_context
 from deepagents_hermes.config import HermesConfig, HermesPaths, load_config
-from deepagents_hermes.skills import SkillManager, install_skills_from_source
+from deepagents_hermes.skills import (
+    SkillManager,
+    install_skills_from_source,
+    list_installed_packs,
+    remove_skill_or_pack,
+)
 from deepagents_hermes.storage import SessionArchive
 from deepagents_hermes.tools import build_default_registry
 
@@ -103,6 +108,7 @@ def skills_show(ctx: click.Context, name: str) -> None:
 
 @skills_group.command("install")
 @click.argument("source")
+@click.option("--name", "pack_name", default=None, help="Custom pack name for batch uninstall.")
 @click.option("--ref", default=None, help="Git branch or tag to checkout when installing from Git.")
 @click.option("--force", is_flag=True, default=False, help="Overwrite existing user skills.")
 @click.option(
@@ -115,6 +121,7 @@ def skills_show(ctx: click.Context, name: str) -> None:
 def skills_install(
     ctx: click.Context,
     source: str,
+    pack_name: str | None,
     ref: str | None,
     force: bool,
     no_guard: bool,
@@ -126,6 +133,7 @@ def skills_install(
         report = install_skills_from_source(
             source,
             paths.skills_dir,
+            pack_name=pack_name,
             ref=ref,
             force=force,
             guard=not no_guard,
@@ -133,6 +141,7 @@ def skills_install(
     except (ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
+    click.echo(f"技能包：{report.pack_name}（卸载整包：dhermes skills remove {report.pack_name}）")
     if report.installed:
         click.echo(f"已安装 ({len(report.installed)}): {', '.join(report.installed)}")
     if report.updated:
@@ -147,16 +156,36 @@ def skills_install(
     click.echo(f"技能目录：{paths.skills_dir}")
 
 
-@skills_group.command("remove")
-@click.argument("name")
+@skills_group.command("packs")
 @click.pass_context
-def skills_remove(ctx: click.Context, name: str) -> None:
-    """Remove an installed user skill from the active profile."""
+def skills_packs(ctx: click.Context) -> None:
+    """List installed skill packs (which can be uninstalled in one command)."""
     paths = get_cli_context(ctx).paths
-    res = SkillManager(paths.skills_dir).delete(name)
-    if not res.success:
-        raise click.ClickException(res.error or f"Failed to remove skill {name!r}.")
-    click.echo(f"已删除用户技能：{name}")
+    packs = list_installed_packs(paths.skills_dir)
+    if not packs:
+        click.echo("暂无通过 `dhermes skills install` 安装的技能包。")
+        return
+    for pack in packs:
+        skills = pack.get("skills") or []
+        click.echo(f"{pack['name']} ({pack.get('source', '-')}) — {len(skills)} 个技能")
+
+
+@skills_group.command("remove")
+@click.argument("name_or_pack")
+@click.pass_context
+def skills_remove(ctx: click.Context, name_or_pack: str) -> None:
+    """Remove an entire installed skill pack (e.g. `superpowers`) or a single user skill."""
+    paths = get_cli_context(ctx).paths
+    try:
+        kind, removed = remove_skill_or_pack(paths.skills_dir, name_or_pack)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if kind == "pack":
+        click.echo(
+            f"已整包卸载技能包 {name_or_pack}（共删除 {len(removed)} 个技能）：{', '.join(removed)}"
+        )
+    else:
+        click.echo(f"已删除用户技能：{removed[0]}")
 
 
 @click.group("sessions")

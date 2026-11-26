@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from deepagents_hermes.skills.manager import ALLOWED_SUBDIRS, SKILL_NAME_RE, SkillManager
 
 _GITHUB_SHORTHAND_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SKIP_DIR_NAMES = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv"})
+_PACKS_MANIFEST = ".packs.json"
 
 
 @dataclass(slots=True)
@@ -20,10 +24,112 @@ class SkillInstallReport:
     """Summary of installing one or more skills from a local or Git source."""
 
     source: str
+    pack_name: str = ""
     installed: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
+
+
+def derive_pack_name(source: str) -> str:
+    """Derive a clean pack slug from a GitHub shorthand, Git URL, or local directory."""
+    cleaned = source.strip().rstrip("/")
+    cleaned = cleaned.removesuffix(".git")
+    tail = cleaned.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    slug = re.sub(r"[^a-z0-9-]+", "-", tail.lower()).strip("-")
+    return slug[:64] or "custom-pack"
+
+
+def _read_packs_manifest(target_skills_dir: Path) -> dict[str, dict[str, Any]]:
+    manifest = target_skills_dir / _PACKS_MANIFEST
+    if not manifest.is_file():
+        return {}
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    packs = data.get("packs") if isinstance(data, dict) else None
+    return dict(packs) if isinstance(packs, dict) else {}
+
+
+def _write_packs_manifest(target_skills_dir: Path, packs: dict[str, dict[str, Any]]) -> None:
+    target_skills_dir.mkdir(parents=True, exist_ok=True)
+    manifest = target_skills_dir / _PACKS_MANIFEST
+    payload = json.dumps({"packs": packs}, indent=2, ensure_ascii=False)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=target_skills_dir,
+            prefix=".packs.",
+            suffix=".tmp",
+            delete=False,
+            encoding="utf-8",
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, manifest)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def list_installed_packs(target_skills_dir: Path) -> list[dict[str, Any]]:
+    """Return all recorded skill packs in *target_skills_dir*."""
+    packs = _read_packs_manifest(target_skills_dir)
+    return [{"name": name, **meta} for name, meta in sorted(packs.items())]
+
+
+def remove_skill_or_pack(
+    target_skills_dir: Path,
+    name_or_pack: str,
+) -> tuple[str, list[str]]:
+    """Remove an entire skill pack (by pack name or source) or a single user skill.
+
+    Returns `(kind, removed_skill_names)` where `kind` is `'pack'` or `'skill'`.
+    """
+    cleaned = name_or_pack.strip()
+    packs = _read_packs_manifest(target_skills_dir)
+
+    matched_pack: str | None = None
+    if cleaned in packs:
+        matched_pack = cleaned
+    else:
+        for pname, meta in packs.items():
+            if meta.get("source") == cleaned:
+                matched_pack = pname
+                break
+
+    manager = SkillManager(target_skills_dir)
+    if matched_pack is not None:
+        skill_names = list(packs[matched_pack].get("skills") or [])
+        removed: list[str] = []
+        for sname in skill_names:
+            if manager.read_skill(sname) is not None and manager.delete(sname).success:
+                removed.append(sname)
+        packs.pop(matched_pack, None)
+        _write_packs_manifest(target_skills_dir, packs)
+        return "pack", removed
+
+    res = manager.delete(cleaned)
+    if not res.success:
+        raise ValueError(res.error or f"Skill or pack {cleaned!r} not found.")
+    # Prune deleted single skill from any pack manifest referencing it
+    changed = False
+    for pname in list(packs):
+        skills = [s for s in packs[pname].get("skills", []) if s != cleaned]
+        if len(skills) != len(packs[pname].get("skills", [])):
+            changed = True
+            if skills:
+                packs[pname]["skills"] = skills
+            else:
+                packs.pop(pname, None)
+    if changed:
+        _write_packs_manifest(target_skills_dir, packs)
+    return "skill", [cleaned]
 
 
 def resolve_skill_source(source: str) -> tuple[str, bool]:
@@ -94,10 +200,12 @@ def _install_from_directory(
     target_skills_dir: Path,
     *,
     source_label: str,
+    pack_name: str | None,
     force: bool,
     guard: bool,
 ) -> SkillInstallReport:
-    report = SkillInstallReport(source=source_label)
+    resolved_pack = (pack_name or derive_pack_name(source_label)).strip()
+    report = SkillInstallReport(source=source_label, pack_name=resolved_pack)
     skill_dirs = discover_skill_dirs(root)
     if not skill_dirs:
         raise ValueError(f"在 {source_label!r} 中未发现任何合法的 `<name>/SKILL.md` 技能目录。")
@@ -128,6 +236,17 @@ def _install_from_directory(
         else:
             report.installed.append(name)
 
+    pack_members = sorted(set(report.installed + report.updated + report.skipped))
+    if pack_members:
+        packs = _read_packs_manifest(target_skills_dir)
+        existing_members = set(packs.get(resolved_pack, {}).get("skills", []))
+        packs[resolved_pack] = {
+            "source": source_label,
+            "skills": sorted(existing_members | set(pack_members)),
+            "installed_at": datetime.now(UTC).isoformat(),
+        }
+        _write_packs_manifest(target_skills_dir, packs)
+
     return report
 
 
@@ -135,6 +254,7 @@ def install_skills_from_source(
     source: str,
     target_skills_dir: Path,
     *,
+    pack_name: str | None = None,
     ref: str | None = None,
     force: bool = False,
     guard: bool = True,
@@ -146,6 +266,7 @@ def install_skills_from_source(
             Path(resolved),
             target_skills_dir,
             source_label=source,
+            pack_name=pack_name,
             force=force,
             guard=guard,
         )
@@ -164,6 +285,7 @@ def install_skills_from_source(
             clone_dir,
             target_skills_dir,
             source_label=source,
+            pack_name=pack_name,
             force=force,
             guard=guard,
         )
@@ -171,7 +293,10 @@ def install_skills_from_source(
 
 __all__ = [
     "SkillInstallReport",
+    "derive_pack_name",
     "discover_skill_dirs",
     "install_skills_from_source",
+    "list_installed_packs",
+    "remove_skill_or_pack",
     "resolve_skill_source",
 ]
