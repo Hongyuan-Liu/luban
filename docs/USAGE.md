@@ -12,7 +12,7 @@
 > # 可选：设置简写别名（附带 PYTHONSAFEPATH=1 避免工作区同名包冲突）
 > alias dhermes='PYTHONSAFEPATH=1 python -m deepagents_hermes'
 > ```
-> 激活后，下文所有 `.venv/bin/python -m deepagents_hermes` 命令均可直接简写为 `python -m deepagents_hermes` 或 `dhermes`。
+> 激活后，下文所有命令均可直接运行（若设置了别名，也可将 `python -m deepagents_hermes` 简写为 `dhermes`）。
 
 ---
 
@@ -22,10 +22,10 @@
 
 ```bash
 # 1. 初始化默认配置目录 ~/.deepagents-hermes/
-.venv/bin/python -m deepagents_hermes config init
+python -m deepagents_hermes config init
 
 # 2. 启动网关与 Web 工作台（0.0.0.0 支持局域网访问；仅本机访问可改为 127.0.0.1）
-ALL_PROXY= all_proxy= .venv/bin/python -m deepagents_hermes gateway start --host 0.0.0.0 --port 8765 --workspace .
+python -m deepagents_hermes gateway start --host 0.0.0.0 --port 8765 --workspace .
 ```
 
 打开浏览器访问 `http://127.0.0.1:8765/`（局域网用 `http://<本机IP>:8765/`）：
@@ -38,7 +38,7 @@ ALL_PROXY= all_proxy= .venv/bin/python -m deepagents_hermes gateway start --host
 
 ```bash
 # 1. 初始化默认目录与 config.yaml
-.venv/bin/python -m deepagents_hermes config init
+python -m deepagents_hermes config init
 
 # 2. 将密钥写入 ~/.deepagents-hermes/.env（权限设为 600）
 cat >> ~/.deepagents-hermes/.env <<'EOF'
@@ -47,13 +47,13 @@ EOF
 chmod 600 ~/.deepagents-hermes/.env
 
 # 3. 设置主模型（支持 openai: / anthropic: / google_genai: 及自定义 OpenAI 兼容端点）
-.venv/bin/python -m deepagents_hermes config set model.primary "openai:gpt-4o"
+python -m deepagents_hermes config set model.primary "openai:gpt-4o"
 # 如使用自定义 OpenAI 兼容端点（示例：小米 MiMo / DeepSeek / Ollama）：
-# .venv/bin/python -m deepagents_hermes config set model.base_url "https://token-plan-cn.xiaomimimo.com/v1"
-# .venv/bin/python -m deepagents_hermes config set model.api_key_env "MIMO_API_KEY"
+# python -m deepagents_hermes config set model.base_url "https://token-plan-cn.xiaomimimo.com/v1"
+# python -m deepagents_hermes config set model.api_key_env "MIMO_API_KEY"
 
 # 4. 查看当前生效配置（密钥不会出现在输出中）
-.venv/bin/python -m deepagents_hermes config show
+python -m deepagents_hermes config show
 ```
 
 ---
@@ -62,7 +62,7 @@ chmod 600 ~/.deepagents-hermes/.env
 
 启动命令：
 ```bash
-ALL_PROXY= all_proxy= .venv/bin/python -m deepagents_hermes gateway start \
+python -m deepagents_hermes gateway start \
   --host 0.0.0.0 --port 8765 --workspace /path/to/your/project
 ```
 
@@ -84,8 +84,7 @@ ALL_PROXY= all_proxy= .venv/bin/python -m deepagents_hermes gateway start \
 ### 3.1 交互式终端对话（`chat`）
 
 ```bash
-ALL_PROXY= all_proxy= PYTHONSAFEPATH=1 \
-  .venv/bin/python -m deepagents_hermes chat --workspace /path/to/your/project
+PYTHONSAFEPATH=1 python -m deepagents_hermes chat --workspace /path/to/your/project
 ```
 
 - 默认启用 `approval_mode: prompt`：当 Agent 尝试执行高危 Shell 命令（如 `rm -rf`、`curl | sh`、提权等）时，会通过 LangGraph 原生 HITL 挂起并提示审批：
@@ -99,8 +98,7 @@ ALL_PROXY= all_proxy= PYTHONSAFEPATH=1 \
 ### 3.2 单次无交互执行（`run`，适合脚本与自动化）
 
 ```bash
-ALL_PROXY= all_proxy= PYTHONSAFEPATH=1 \
-  .venv/bin/python -m deepagents_hermes run "总结当前仓库架构并检查是否有未处理 TODO" --workspace .
+PYTHONSAFEPATH=1 python -m deepagents_hermes run "总结当前仓库架构并检查是否有未处理 TODO" --workspace .
 ```
 
 ### 3.3 斜杠命令速查（REPL 与 Web 工作台通用）
@@ -131,7 +129,7 @@ ALL_PROXY= all_proxy= PYTHONSAFEPATH=1 \
 ### 4.2 自演化技能（Skills）
 ```bash
 # 查看已装配的内置技能与用户技能
-.venv/bin/python -m deepagents_hermes skills list
+python -m deepagents_hermes skills list
 ```
 - 对话中可以让 Agent 把一套可复用流程沉淀为技能（调用 `skill_manage` 写入 `~/.deepagents-hermes/skills/<name>/SKILL.md`），也可在 Web 工作台 **「技能」** 页直接弹窗新建/编辑。
 - 创建后无需重启，直接输入 `/<name> 你的任务` 即可在当前会话调用。
@@ -139,36 +137,36 @@ ALL_PROXY= all_proxy= PYTHONSAFEPATH=1 \
 ### 4.3 跨会话 FTS5 全文检索（零 LLM 成本）
 ```bash
 # 浏览最近归档会话
-.venv/bin/python -m deepagents_hermes sessions list
+python -m deepagents_hermes sessions list
 
 # 使用 SQLite FTS5 全文检索历史对话
-.venv/bin/python -m deepagents_hermes sessions search "pytest"
+python -m deepagents_hermes sessions search "pytest"
 ```
 在对话中直接问「我之前在哪次对话里提到过某某方案」，Agent 也会自动调用 `session_search` 零成本召回历史上下文。
 
 ### 4.4 多 Profile 隔离（工作 / 个人 / 实验互不污染）
 ```bash
 # 创建独立 Profile（可选 --clone 复制默认配置与技能）
-.venv/bin/python -m deepagents_hermes profile create work --clone default
+python -m deepagents_hermes profile create work --clone default
 
 # 查看所有 Profile
-.venv/bin/python -m deepagents_hermes profile list
+python -m deepagents_hermes profile list
 
 # 使用指定 Profile 运行 CLI 或启动网关
-.venv/bin/python -m deepagents_hermes --profile work chat --workspace ~/work/project
+python -m deepagents_hermes --profile work chat --workspace ~/work/project
 ```
 
 ### 4.5 Cron 定时任务
 ```bash
 # 添加定时任务
-.venv/bin/python -m deepagents_hermes cron add \
+python -m deepagents_hermes cron add \
   --name daily-digest --schedule "0 9 * * *" --prompt "总结工作区近 24 小时的 git 提交"
 
 # 查看任务列表
-.venv/bin/python -m deepagents_hermes cron list
+python -m deepagents_hermes cron list
 
 # 手动触发一次到期检查（或在 gateway start 时自动常驻调度）
-ALL_PROXY= all_proxy= .venv/bin/python -m deepagents_hermes cron tick --workspace .
+python -m deepagents_hermes cron tick --workspace .
 ```
 也可直接在 Web 工作台右侧 **「定时」** 标签页可视化创建、暂停/启用或删除任务。
 
@@ -186,7 +184,7 @@ mcp_servers:
 ```
 查看当前所有已启用工具与 Toolsets：
 ```bash
-.venv/bin/python -m deepagents_hermes tools list
+python -m deepagents_hermes tools list
 ```
 
 ### 4.7 纯编码场景提速与安全模式配置
@@ -196,7 +194,7 @@ mcp_servers:
   - `auto_allow`：全部自动放行（仅限受控沙箱）
 - **关闭子 Agent 提速**（专注单仓库编码时推荐，可减少 ~400 Token System Prompt 并避免不必要的子 Agent 嵌套）：
   ```bash
-  .venv/bin/python -m deepagents_hermes config set toolsets.subagents_enabled false
+  python -m deepagents_hermes config set toolsets.subagents_enabled false
   ```
 
 ---
@@ -241,6 +239,6 @@ curl -X POST http://127.0.0.1:8765/v1/webhook/github \
    - 这是刻意的 **Prompt Cache 守恒设计**：单会话期间 System Prompt 字节级冻结以保持 ~90% 缓存命中率。输入 `/new` 开启新会话即可加载最新记忆与技能索引；刚创建的技能也可在当前会话直接用 `/<技能名>` 调用。
 4. **如何离线运行项目测试套件验证改动？**
    ```bash
-   .venv/bin/pytest -q -W error
-   .venv/bin/ruff check src tests
+   pytest -q -W error
+   ruff check src tests
    ```
