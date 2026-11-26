@@ -1,0 +1,15 @@
+{
+  "subset": "evals/swebench/subsets/smoke_2.json",
+  "subset_name": "smoke_2",
+  "count": 2,
+  "agents": [
+    "hermes_orig",
+    "deepagents_hermes"
+  ],
+  "model": "mimo-v2.6-pro",
+  "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+  "timeout_s": 360,
+  "max_turns": 40,
+  "workers": 2,
+  "started_at": "2026-11-25T01:39:47.884970+00:00"
+}
