@@ -205,6 +205,23 @@ def run_command(
     )
 
 
+@cli.command("web")
+@click.option("--host", default="0.0.0.0", show_default=True, help="Bind host for the Web UI.")
+@click.option("--port", default=8765, type=int, show_default=True, help="Bind port for the Web UI.")
+@click.option(
+    "--workspace",
+    "-w",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Workspace directory for file and shell tools.",
+)
+@click.pass_context
+def web_command(ctx: click.Context, host: str, port: int, workspace: Path | None) -> None:
+    """Start the zero-build Web Workbench & Gateway (`dhermes web`)."""
+    start_cmd = gateway_group.commands["start"]
+    ctx.invoke(start_cmd, host=host, port=port, workspace=workspace)
+
+
 cli.add_command(profile_group)
 cli.add_command(config_group)
 cli.add_command(tools_group)
