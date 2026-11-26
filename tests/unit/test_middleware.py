@@ -16,17 +16,17 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Overwrite
 
-from deepagents_hermes.config import SecurityConfig, resolve_paths
-from deepagents_hermes.memory import CuratedMemoryStore
-from deepagents_hermes.middleware import (
+from luban.config import SecurityConfig, resolve_paths
+from luban.memory import CuratedMemoryStore
+from luban.middleware import (
     CommandDenyMiddleware,
     HermesContextMiddleware,
     HermesMemoryMiddleware,
     HermesSkillsMiddleware,
     SessionArchiveMiddleware,
 )
-from deepagents_hermes.security import ApprovalPolicy
-from deepagents_hermes.storage import SessionArchive
+from luban.security import ApprovalPolicy
+from luban.storage import SessionArchive
 from tests.conftest import ScriptedFakeChatModel
 
 

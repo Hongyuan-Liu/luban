@@ -14,9 +14,9 @@ from click.testing import CliRunner
 from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool, tool
 
-from deepagents_hermes.cli.app import cli, main
-from deepagents_hermes.cli.repl import run_repl
-from deepagents_hermes.config import (
+from luban.cli.app import cli, main
+from luban.cli.repl import run_repl
+from luban.config import (
     HermesConfig,
     MCPServerConfig,
     SecurityConfig,
@@ -24,8 +24,8 @@ from deepagents_hermes.config import (
     resolve_paths,
     save_config,
 )
-from deepagents_hermes.skills import SkillManager
-from deepagents_hermes.storage import SessionArchive
+from luban.skills import SkillManager
+from luban.storage import SessionArchive
 from tests.conftest import ScriptedFakeChatModel
 
 
@@ -260,9 +260,7 @@ def test_cli_run_oneshot_loads_env_secrets_without_overwriting_existing(
     monkeypatch.delenv("CLI_TEST_SECRET_A", raising=False)
 
     fake_llm = ScriptedFakeChatModel(responses=[AIMessage(content="One-shot reply ok.")])
-    monkeypatch.setattr(
-        "deepagents_hermes.agent.factory.create_chat_model", lambda *_a, **_kw: fake_llm
-    )
+    monkeypatch.setattr("luban.agent.factory.create_chat_model", lambda *_a, **_kw: fake_llm)
 
     res = runner.invoke(
         cli,
@@ -293,7 +291,7 @@ def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
         called["kwargs"] = kwargs
         return "thread-test"
 
-    monkeypatch.setattr("deepagents_hermes.cli.app.run_repl", fake_run_repl)
+    monkeypatch.setattr("luban.cli.app.run_repl", fake_run_repl)
 
     res = runner.invoke(cli, [], env={"DEEPAGENTS_HERMES_HOME": str(home)})
     assert res.exit_code == 0
@@ -307,7 +305,7 @@ def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
         del config, paths, workspace_dir
         web_called.update(kwargs)
 
-    monkeypatch.setattr("deepagents_hermes.cli.app.serve_web_workbench", fake_serve_web)
+    monkeypatch.setattr("luban.cli.app.serve_web_workbench", fake_serve_web)
     web_res = runner.invoke(
         cli,
         ["web", "--port", "9001"],
@@ -321,7 +319,7 @@ def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
     assert callable(main)
 
     proc = subprocess.run(
-        [sys.executable, "-m", "deepagents_hermes", "--help"],
+        [sys.executable, "-m", "luban", "--help"],
         capture_output=True,
         text=True,
         check=False,
@@ -342,7 +340,7 @@ def test_cli_repl_invalid_model_slash_command_does_not_crash(
         del kwargs
         raise ValueError(f"Unknown model provider: {spec}")
 
-    monkeypatch.setattr("deepagents_hermes.agent.models.init_chat_model", _bad_init)
+    monkeypatch.setattr("luban.agent.models.init_chat_model", _bad_init)
 
     inputs = iter(["/model bogus:invalid-model", "/help", "/exit"])
     outputs: list[str] = []
@@ -390,8 +388,8 @@ def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         async def load_tools(self) -> list[BaseTool]:
             return [mcp_ping]
 
-    monkeypatch.setattr("deepagents_hermes.cli.app.MCPLoader", _FakeMCPLoader)
-    monkeypatch.setattr("deepagents_hermes.cli.repl.MCPLoader", _FakeMCPLoader)
+    monkeypatch.setattr("luban.cli.app.MCPLoader", _FakeMCPLoader)
+    monkeypatch.setattr("luban.cli.repl.MCPLoader", _FakeMCPLoader)
 
     # 1. When "mcp" is NOT enabled, MCPLoader must not be called.
     disabled_cfg = HermesConfig(
@@ -400,7 +398,7 @@ def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     save_config(paths, disabled_cfg)
     oneshot_llm_disabled = ScriptedFakeChatModel(responses=[AIMessage(content="no mcp")])
     monkeypatch.setattr(
-        "deepagents_hermes.agent.factory.create_chat_model",
+        "luban.agent.factory.create_chat_model",
         lambda *_a, **_kw: oneshot_llm_disabled,
     )
     res_no_mcp = runner.invoke(
@@ -421,7 +419,7 @@ def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     oneshot_llm_enabled = ScriptedFakeChatModel(responses=[AIMessage(content="with mcp")])
     monkeypatch.setattr(
-        "deepagents_hermes.agent.factory.create_chat_model",
+        "luban.agent.factory.create_chat_model",
         lambda *_a, **_kw: oneshot_llm_enabled,
     )
     res_mcp = runner.invoke(
@@ -454,8 +452,8 @@ def test_tui_render_resumed_session_displays_banner_and_recent_messages(tmp_path
 
     from rich.console import Console
 
-    from deepagents_hermes.cli.tui import TerminalUI
-    from deepagents_hermes.storage import SessionArchive
+    from luban.cli.tui import TerminalUI
+    from luban.storage import SessionArchive
 
     archive = SessionArchive(tmp_path / "archive.db")
     try:
@@ -494,8 +492,8 @@ def test_tui_render_resumed_session_displays_banner_and_recent_messages(tmp_path
     tui.console = Console(file=buf_bye, width=100, force_terminal=False)
     tui.print_goodbye("thread-resumed")
     bye_text = buf_bye.getvalue()
-    assert "dhermes -c" in bye_text
-    assert "dhermes --resume thread-resumed" in bye_text
+    assert "luban -c" in bye_text
+    assert "luban --resume thread-resumed" in bye_text
 
 
 def test_cli_continue_and_resume_flags_resolve_thread(
@@ -521,7 +519,7 @@ def test_cli_continue_and_resume_flags_resolve_thread(
         captured_threads.append(kwargs.get("thread_id"))
         return str(kwargs.get("thread_id") or "thread-new")
 
-    monkeypatch.setattr("deepagents_hermes.cli.app.run_repl", fake_run_repl)
+    monkeypatch.setattr("luban.cli.app.run_repl", fake_run_repl)
 
     res_c = runner.invoke(cli, ["-c"], env={"DEEPAGENTS_HERMES_HOME": str(home)})
     assert res_c.exit_code == 0

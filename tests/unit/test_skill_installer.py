@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from deepagents_hermes.cli.app import cli
-from deepagents_hermes.skills import (
+from luban.cli.app import cli
+from luban.skills import (
     SkillManager,
     install_skills_from_source,
     resolve_skill_source,

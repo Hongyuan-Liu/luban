@@ -1,0 +1,428 @@
+"""Interactive REPL with streaming output, slash commands, and HITL approval prompts."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import sys
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal
+
+import click
+from langchain_core.language_models.chat_models import BaseChatModel
+
+from luban.cli.commands import open_mcp_tools
+from luban.cli.tui import TerminalUI
+from luban.config import HermesConfig, HermesPaths
+from luban.runtime import (
+    AgentSessionRuntime,
+    ApprovalDecision,
+    ApprovalRequired,
+    RuntimeEvent,
+    StatusNotice,
+    TextDelta,
+    ToolCallResult,
+    ToolCallStart,
+    TurnCompleted,
+    TurnError,
+)
+from luban.runtime.commands import list_resumable_sessions
+from luban.storage import open_checkpointer
+from luban.tools import MCPLoader
+
+_APPROVAL_OPTIONS_LINE = "Options: [y] allow / [s] session / [a] permanent / [n] deny / [e] edit"
+_EXIT_COMMANDS = frozenset({"/exit", "/quit"})
+
+
+def _default_output(text: str) -> None:
+    click.echo(text)
+
+
+def _summarize_args(args: dict[str, Any]) -> str:
+    if not args:
+        return ""
+    parts = [f"{k}={v!r}" for k, v in args.items()]
+    joined = ", ".join(parts)
+    return joined if len(joined) <= 120 else f"{joined[:117]}..."
+
+
+def _prompt_approval(
+    req: ApprovalRequired,
+    input_fn: Callable[[str], str],
+    emit_line: Callable[[str], None],
+) -> ApprovalDecision:
+    emit_line(f"\nApproval required: {req.command}")
+    if req.description and req.description.strip() != req.command:
+        emit_line(req.description)
+    emit_line(_APPROVAL_OPTIONS_LINE)
+
+    try:
+        raw = input_fn("Approve? [y/s/a/n/e]: ")
+    except (EOFError, KeyboardInterrupt):
+        return ApprovalDecision(decision="reject", reason="Denied by user (interrupted).")
+
+    choice = raw.strip().lower()
+    if choice in {"y", "yes", "allow"}:
+        return ApprovalDecision(decision="approve")
+    if choice in {"s", "session"}:
+        return ApprovalDecision(decision="approve_session")
+    if choice in {"a", "always", "perm", "permanent"}:
+        return ApprovalDecision(decision="approve_permanent")
+    if choice in {"e", "edit"}:
+        try:
+            edited = input_fn("Edited command: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return ApprovalDecision(decision="reject", reason="Edit interrupted by user.")
+        if edited:
+            return ApprovalDecision(decision="edit", edited_command=edited)
+        return ApprovalDecision(decision="reject", reason="Empty edited command.")
+    return ApprovalDecision(decision="reject", reason="Denied by user.")
+
+
+async def run_repl(
+    config: HermesConfig,
+    paths: HermesPaths,
+    workspace_dir: Path,
+    *,
+    model_override: BaseChatModel | None = None,
+    thread_id: str | None = None,
+    approval_mode_override: Literal["prompt", "auto_allow", "deny_dangerous"] | None = None,
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], Any] | None = None,
+) -> str:
+    """Run the interactive Hermes terminal REPL and return the final active `thread_id`."""
+    direct_tty = output_fn is None
+    use_rich_tui = (
+        input_fn is input and output_fn is None and sys.stdin.isatty() and sys.stdout.isatty()
+    )
+    emit_line: Callable[[str], Any] = _default_output if output_fn is None else output_fn
+
+    paths.ensure_dirs()
+    current_thread_id = thread_id or f"thread-{uuid.uuid4().hex[:12]}"
+    pending_pinned_skills: list[str] = []
+
+    async with (
+        open_checkpointer(paths.checkpoints_db) as checkpointer,
+        open_mcp_tools(config, loader_cls=MCPLoader) as mcp_tools,
+    ):
+        runtime = AgentSessionRuntime(
+            config,
+            paths,
+            workspace_dir,
+            checkpointer,
+            model_override=model_override,
+            source="cli",
+            approval_mode_override=approval_mode_override,
+            extra_tools=mcp_tools,
+        )
+        try:
+            tui: TerminalUI | None = None
+            if use_rich_tui:
+                cached_skills = runtime.discover_skills()
+
+                def _status_snapshot() -> dict[str, Any]:
+                    totals = runtime.session_archive.get_usage_totals()
+                    return {
+                        "model": runtime.current_model_name(),
+                        "approval_mode": runtime.bundle.approval_policy.approval_mode,
+                        "thread_id": current_thread_id,
+                        "skills_count": len(cached_skills),
+                        "input_tokens": totals.input_tokens,
+                        "output_tokens": totals.output_tokens,
+                    }
+
+                tui = TerminalUI(
+                    history_file=paths.home / "cli_history",
+                    workspace_dir=workspace_dir,
+                    get_status=_status_snapshot,
+                    get_skills=lambda: cached_skills,
+                )
+                tui.render_banner()
+                if thread_id is not None:
+                    matched = next(
+                        (
+                            s
+                            for s in list_resumable_sessions(runtime.session_archive, limit=50)
+                            if s.thread_id == current_thread_id
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        tr = runtime.session_archive.get_session_transcript(matched.session_id)
+                        tui.render_resumed_session(matched, tr[1] if tr is not None else [])
+            else:
+                emit_line(
+                    f"Luban ready (model={runtime.current_model_name()}, "
+                    f"thread={current_thread_id}). Type /help for commands or /exit to quit."
+                )
+
+            while True:
+                try:
+                    raw = await tui.prompt_user() if tui is not None else input_fn("\nluban> ")
+                except EOFError:
+                    if tui is not None:
+                        tui.print_goodbye(current_thread_id)
+                    else:
+                        emit_line(
+                            f"Goodbye. Resume with: luban -c  or  luban --resume {current_thread_id}"
+                        )
+                    break
+                except KeyboardInterrupt:
+                    if tui is not None:
+                        tui.on_status("已中断。输入 /exit 或按 Ctrl+D 退出。")
+                    else:
+                        emit_line("\nInterrupted. Use /exit or /quit to exit.")
+                    continue
+
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                if stripped.lower() in _EXIT_COMMANDS:
+                    if tui is not None:
+                        tui.print_goodbye(current_thread_id)
+                    else:
+                        emit_line(
+                            f"Goodbye. Resume with: luban -c  or  luban --resume {current_thread_id}"
+                        )
+                    break
+                if stripped.lower() == "/clear" and tui is not None:
+                    tui.clear_screen()
+                    continue
+                if stripped.lower() == "/resume" and tui is not None:
+                    sessions = list_resumable_sessions(runtime.session_archive, limit=15)
+                    if not sessions:
+                        tui.print_command_output("暂无可恢复的历史会话。")
+                        continue
+                    picker_items: list[tuple[Any, str]] = []
+                    for sess in sessions:
+                        label = (sess.title or "").strip()
+                        if not label:
+                            tr = runtime.session_archive.get_session_transcript(sess.session_id)
+                            if tr is not None:
+                                first_user = next(
+                                    (m.content for m in tr[1] if m.role == "user" and m.content),
+                                    "",
+                                )
+                                label = first_user.strip()
+                        picker_items.append((sess, label or sess.thread_id))
+                    chosen = await tui.select_session(
+                        picker_items, current_thread_id=current_thread_id
+                    )
+                    if chosen is None:
+                        tui.on_status("已取消恢复会话。")
+                        continue
+                    current_thread_id = chosen.thread_id
+                    pending_pinned_skills.clear()
+                    cached_skills = runtime.discover_skills()
+                    transcript = runtime.session_archive.get_session_transcript(chosen.session_id)
+                    tui.render_resumed_session(
+                        chosen, transcript[1] if transcript is not None else []
+                    )
+                    continue
+
+                prompt_to_run: str | None = stripped
+                turn_skills: list[str] | None = None
+
+                if stripped.startswith("/"):
+                    try:
+                        cmd_res = await runtime.handle_slash_command(current_thread_id, stripped)
+                    except Exception as exc:  # noqa: BLE001 - keep REPL alive on command failure
+                        if tui is not None:
+                            tui.on_error(str(exc))
+                        else:
+                            emit_line(f"[error] {exc}")
+                        continue
+                    if cmd_res.new_thread_id is not None:
+                        current_thread_id = cmd_res.new_thread_id
+                        pending_pinned_skills.clear()
+                        if tui is not None:
+                            cached_skills = runtime.discover_skills()
+                            if stripped.lower().startswith("/resume "):
+                                matched = next(
+                                    (
+                                        s
+                                        for s in list_resumable_sessions(
+                                            runtime.session_archive, limit=20
+                                        )
+                                        if s.thread_id == current_thread_id
+                                    ),
+                                    None,
+                                )
+                                if matched is not None:
+                                    tr = runtime.session_archive.get_session_transcript(
+                                        matched.session_id
+                                    )
+                                    tui.render_resumed_session(
+                                        matched, tr[1] if tr is not None else []
+                                    )
+                                    continue
+                        if cmd_res.output:
+                            if tui is not None:
+                                tui.print_command_output(cmd_res.output)
+                            else:
+                                emit_line(cmd_res.output)
+                        continue
+                    if cmd_res.output:
+                        if tui is not None:
+                            tui.print_command_output(cmd_res.output)
+                        else:
+                            emit_line(cmd_res.output)
+                    if cmd_res.pinned_skills:
+                        for skill_name in cmd_res.pinned_skills:
+                            if skill_name not in pending_pinned_skills:
+                                pending_pinned_skills.append(skill_name)
+                    if cmd_res.forwarded_prompt is None:
+                        continue
+                    prompt_to_run = cmd_res.forwarded_prompt
+
+                if pending_pinned_skills:
+                    turn_skills = list(pending_pinned_skills)
+                    pending_pinned_skills.clear()
+
+                streamed_any = False
+
+                def _flush_newline() -> None:
+                    nonlocal streamed_any
+                    if direct_tty and streamed_any:
+                        click.echo("")
+                        streamed_any = False
+
+                def _on_event(event: RuntimeEvent) -> None:
+                    nonlocal streamed_any
+                    if tui is not None:
+                        if isinstance(event, TextDelta):
+                            tui.on_text_delta(event.text)
+                        elif isinstance(event, ToolCallStart):
+                            tui.on_tool_start(event.call_id or "", event.name, event.args)
+                        elif isinstance(event, ToolCallResult):
+                            tui.on_tool_result(event.call_id or "", event.name, event.content)
+                        elif isinstance(event, StatusNotice):
+                            tui.on_status(event.message)
+                        elif isinstance(event, TurnCompleted):
+                            tui.on_turn_completed(event.final_text)
+                        elif isinstance(event, TurnError):
+                            tui.on_error(event.error)
+                        return
+
+                    if isinstance(event, TextDelta):
+                        if direct_tty:
+                            click.echo(event.text, nl=False)
+                            sys.stdout.flush()
+                        else:
+                            emit_line(event.text)
+                        streamed_any = True
+                    elif isinstance(event, ToolCallStart):
+                        _flush_newline()
+                        args_text = _summarize_args(event.args)
+                        emit_line(f"[tool:start] {event.name}({args_text})")
+                    elif isinstance(event, ToolCallResult):
+                        preview = event.content.replace("\n", " ").strip()
+                        if len(preview) > 160:
+                            preview = f"{preview[:157]}..."
+                        emit_line(f"[tool:result] {event.name}: {preview}")
+                    elif isinstance(event, StatusNotice):
+                        _flush_newline()
+                        emit_line(f"[status] {event.message}")
+                    elif isinstance(event, TurnCompleted):
+                        if not streamed_any and event.final_text:
+                            emit_line(event.final_text)
+                        else:
+                            _flush_newline()
+                    elif isinstance(event, TurnError):
+                        _flush_newline()
+                        emit_line(f"[error] {event.error}")
+
+                async def _approval_handler(req: ApprovalRequired) -> ApprovalDecision:
+                    if tui is not None:
+                        return await tui.prompt_approval(req)
+                    _flush_newline()
+                    return _prompt_approval(req, input_fn, emit_line)
+
+                loop = asyncio.get_running_loop()
+                sigint_installed = False
+                cancel_requested = False
+
+                turn_task = asyncio.create_task(
+                    runtime.run_turn(
+                        current_thread_id,
+                        prompt_to_run,
+                        on_event=_on_event,
+                        approval_handler=_approval_handler,
+                        pinned_skills=turn_skills,
+                    )
+                )
+
+                def _on_sigint(
+                    tid: str = current_thread_id,
+                    task: asyncio.Task[Any] = turn_task,
+                ) -> None:
+                    nonlocal cancel_requested
+                    if cancel_requested:
+                        if tui is not None:
+                            tui.stop_live()
+                        click.echo("\n[强制退出]", err=True)
+                        os._exit(130)
+                    cancel_requested = True
+                    runtime.cancel_turn(tid)
+                    if not task.done():
+                        task.cancel()
+                    if tui is not None:
+                        tui.on_status(
+                            "正在取消当前轮次…（若卡在工具执行中，再按一次 Ctrl+C 强制退出）"
+                        )
+                    else:
+                        click.echo(
+                            "\nCancelling turn... (press Ctrl+C again to force exit)",
+                            err=True,
+                        )
+
+                with contextlib.suppress(NotImplementedError, RuntimeError):
+                    loop.add_signal_handler(signal.SIGINT, _on_sigint)
+                    sigint_installed = True
+
+                if tui is not None:
+                    tui.start_turn()
+                try:
+                    await turn_task
+                except asyncio.CancelledError:
+                    if tui is not None:
+                        tui.on_status("已取消当前轮次。")
+                    else:
+                        _flush_newline()
+                        emit_line("Turn cancelled.")
+                except KeyboardInterrupt:
+                    runtime.cancel_turn(current_thread_id)
+                    if not turn_task.done():
+                        turn_task.cancel()
+                    if tui is not None:
+                        tui.on_status("已取消当前轮次。")
+                    else:
+                        _flush_newline()
+                        emit_line("Turn cancelled.")
+                except Exception as exc:  # noqa: BLE001 - keep interactive REPL alive on turn error
+                    if tui is not None:
+                        tui.on_error(str(exc))
+                    else:
+                        _flush_newline()
+                        emit_line(f"Turn failed: {exc}")
+                finally:
+                    if tui is not None:
+                        tui.stop_live()
+                    if not turn_task.done():
+                        turn_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                            await asyncio.wait_for(asyncio.shield(turn_task), timeout=2.0)
+                    if sigint_installed:
+                        with contextlib.suppress(NotImplementedError, RuntimeError):
+                            loop.remove_signal_handler(signal.SIGINT)
+        finally:
+            runtime.close()
+
+    return current_thread_id
+
+
+__all__ = ["run_repl"]

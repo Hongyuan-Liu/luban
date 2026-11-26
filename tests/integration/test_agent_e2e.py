@@ -15,7 +15,7 @@ from langchain_core._api import LangChainBetaWarning
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from deepagents_hermes.agent import (
+from luban.agent import (
     HermesAgentBundle,
     ModelFactory,
     build_default_subagents,
@@ -24,7 +24,7 @@ from deepagents_hermes.agent import (
     build_hermes_backend,
     create_chat_model,
 )
-from deepagents_hermes.config import (
+from luban.config import (
     ContextConfig,
     HermesConfig,
     ModelConfig,
@@ -32,12 +32,12 @@ from deepagents_hermes.config import (
     SkillsConfig,
     resolve_paths,
 )
-from deepagents_hermes.memory import CuratedMemoryStore
-from deepagents_hermes.middleware import CommandDenyMiddleware
-from deepagents_hermes.security import ApprovalPolicy
-from deepagents_hermes.skills import SkillManager
-from deepagents_hermes.storage import SessionArchive, open_checkpointer
-from deepagents_hermes.tools import ToolContext
+from luban.memory import CuratedMemoryStore
+from luban.middleware import CommandDenyMiddleware
+from luban.security import ApprovalPolicy
+from luban.skills import SkillManager
+from luban.storage import SessionArchive, open_checkpointer
+from luban.tools import ToolContext
 from tests.conftest import ScriptedFakeChatModel
 
 
@@ -468,7 +468,7 @@ def test_agent_models_fallbacks_and_subagents(
         return fake_models[model_name]
 
     monkeypatch.setenv("FAKE_API_KEY", "secret-val")
-    monkeypatch.setattr("deepagents_hermes.agent.models.init_chat_model", _fake_init_chat_model)
+    monkeypatch.setattr("luban.agent.models.init_chat_model", _fake_init_chat_model)
 
     m_cfg = ModelConfig(
         primary="openai:primary-fake",

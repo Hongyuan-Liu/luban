@@ -18,7 +18,7 @@ from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from pydantic import Field, PrivateAttr
 
-from deepagents_hermes.config.paths import HermesPaths, resolve_paths
+from luban.config.paths import HermesPaths, resolve_paths
 
 
 def _extract_tool_name(

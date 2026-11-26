@@ -10,8 +10,8 @@ import pytest
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.agents.middleware.types import ToolCallRequest
 
-from deepagents_hermes.config import SecurityConfig, load_config, resolve_paths
-from deepagents_hermes.security import (
+from luban.config import SecurityConfig, load_config, resolve_paths
+from luban.security import (
     ApprovalPolicy,
     DangerMatch,
     DangerousCommandDetector,

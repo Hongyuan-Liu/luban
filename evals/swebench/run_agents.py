@@ -308,7 +308,7 @@ def run_single_instance(
             cmd = [
                 DA_PYTHON_BIN,
                 "-m",
-                "deepagents_hermes",
+                "luban",
                 "run",
                 prompt,
                 "--workspace",

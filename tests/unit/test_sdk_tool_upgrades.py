@@ -6,10 +6,10 @@ from pathlib import Path
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from deepagents_hermes.agent import build_hermes_agent, build_hermes_backend
-from deepagents_hermes.config import HermesConfig, resolve_paths
-from deepagents_hermes.middleware import SessionArchiveMiddleware
-from deepagents_hermes.storage import SessionArchive
+from luban.agent import build_hermes_agent, build_hermes_backend
+from luban.config import HermesConfig, resolve_paths
+from luban.middleware import SessionArchiveMiddleware
+from luban.storage import SessionArchive
 from tests.conftest import ScriptedFakeChatModel
 
 

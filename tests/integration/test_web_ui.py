@@ -9,10 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
-from deepagents_hermes.config import HermesConfig, resolve_paths
-from deepagents_hermes.gateway import create_web_app
-from deepagents_hermes.runtime import AgentSessionRuntime
-from deepagents_hermes.storage import SessionArchive, open_checkpointer
+from luban.config import HermesConfig, resolve_paths
+from luban.gateway import create_web_app
+from luban.runtime import AgentSessionRuntime
+from luban.storage import SessionArchive, open_checkpointer
 from tests.conftest import ScriptedFakeChatModel
 
 
@@ -70,7 +70,7 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 # 1. HTML SPA and static assets load without auth; traversal is blocked
                 home = client.get("/")
                 assert home.status_code == 200
-                assert "DeepAgents-Hermes Inspector" in home.text
+                assert "Luban" in home.text
                 assert client.get("/static/styles.css").status_code == 200
                 assert client.get("/static/markdown.js").status_code == 200
                 assert client.get("/static/app.js").status_code == 200

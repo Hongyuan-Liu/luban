@@ -10,7 +10,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
-from deepagents_hermes.config import (
+from luban.config import (
     HermesConfig,
     get_config_value,
     load_config,
@@ -105,7 +105,7 @@ def test_logging_creates_profile_log_files_and_redacts(tmp_path: Path) -> None:
     assert "1234567890abcdef" not in errors_log
     assert "[REDACTED]" in errors_log
     assert "started session" in gateway_log
-    assert logging.getLogger("deepagents_hermes").level == logging.INFO
+    assert logging.getLogger("luban").level == logging.INFO
 
 
 def test_logging_redacts_secrets_in_exception_tracebacks_across_all_handlers(

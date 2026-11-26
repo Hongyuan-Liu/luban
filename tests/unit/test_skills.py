@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from deepagents_hermes.security import ThreatScanner
-from deepagents_hermes.skills import SkillManager, SkillResult
+from luban.security import ThreatScanner
+from luban.skills import SkillManager, SkillResult
 
 
 def test_skill_manager_lifecycle_and_security_guard(tmp_path: Path) -> None:
@@ -99,9 +99,7 @@ def test_skill_manager_frontmatter_validation(tmp_path: Path) -> None:
 
 
 def test_builtin_skill_creator_default_is_valid_and_safe() -> None:
-    defaults_dir = (
-        Path(__file__).resolve().parents[2] / "src" / "deepagents_hermes" / "skills" / "defaults"
-    )
+    defaults_dir = Path(__file__).resolve().parents[2] / "src" / "luban" / "skills" / "defaults"
     mgr = SkillManager(defaults_dir)
     skills = mgr.list_skills()
     assert any(s["name"] == "skill-creator" for s in skills)

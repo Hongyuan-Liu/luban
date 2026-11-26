@@ -1,6 +1,6 @@
-# DeepAgents-Hermes (`dhermes`) 使用指南
+# Luban（鲁班） (`luban`) 使用指南
 
-像 `claude` 一样**开箱即用**：已安装全局命令 `dhermes`（位于 `~/.local/bin/dhermes`，自动隔离路径与代理，**无需手动激活虚拟环境、无需 `python -m`、无需 `config init`**）。
+像 `claude` 一样**开箱即用**：已安装全局命令 `luban`（位于 `~/.local/bin/luban`，自动隔离路径与代理，**无需手动激活虚拟环境、无需 `python -m`、无需 `config init`**）。
 
 ---
 
@@ -8,32 +8,32 @@
 
 ```bash
 # 1. 直接启动交互式终端 CLI（默认以当前目录为工作区，首次运行自动初始化配置目录）
-dhermes
+luban
 
 # 2. 一键启动 Web 工作台（默认监听 0.0.0.0:8765，浏览器打开 http://127.0.0.1:8765/）
-dhermes web
+luban web
 
 # 3. 执行单次任务并输出结果
-dhermes run "总结当前仓库目录结构"
+luban run "总结当前仓库目录结构"
 ```
 
 ### 首次配置模型（推荐在网页里点两下）
-运行 `dhermes web` 打开 `http://127.0.0.1:8765/`：
+运行 `luban web` 打开 `http://127.0.0.1:8765/`：
 1. 点顶部 **`⚙ 模型`** 打开 **Cherry Studio 风格双栏模型管理**；
 2. 左侧选服务商（小米 MiMo、OpenAI、Anthropic、DeepSeek、Google Gemini、Ollama，或 **「＋ 添加自定义服务商」**）；
-3. 右侧粘贴 **API Key**（自动以 `0600` 权限写入 `~/.deepagents-hermes/.env`，绝不写入 `config.yaml`、绝不回显明文），点 **「🔍 检测并拉取模型」**；
+3. 右侧粘贴 **API Key**（自动以 `0600` 权限写入 `~/.luban/.env`，绝不写入 `config.yaml`、绝不回显明文），点 **「🔍 检测并拉取模型」**；
 4. 点模型旁的 **「启用」** 立即热切换生效，CLI 与 Web 共享同一套配置。
 
 ---
 
-## 2. Web 工作台速查（`dhermes web`）
+## 2. Web 工作台速查（`luban web`）
 
 支持自定义端口或工作区：
 ```bash
-dhermes web --port 9000 --workspace /path/to/your/project
+luban web --port 9000 --workspace /path/to/your/project
 ```
 
-> **局域网/公网鉴权（可选）**：在 `~/.deepagents-hermes/.env` 中写入 `DEEPAGENTS_HERMES_GATEWAY_TOKEN=你的口令`，重启后所有 `/v1/*` 接口强制校验 Bearer Token；在网页右上角点 **`🔑 Token`** 填入即可。
+> **局域网/公网鉴权（可选）**：在 `~/.luban/.env` 中写入 `DEEPAGENTS_HERMES_GATEWAY_TOKEN=你的口令`，重启后所有 `/v1/*` 接口强制校验 Bearer Token；在网页右上角点 **`🔑 Token`** 填入即可。
 
 | 区域 | 核心功能 |
 | --- | --- |
@@ -44,9 +44,9 @@ dhermes web --port 9000 --workspace /path/to/your/project
 
 ---
 
-## 3. 交互式 CLI（`dhermes`）与斜杠命令
+## 3. 交互式 CLI（`luban`）与斜杠命令
 
-直接运行 `dhermes` 即可进入当前目录的交互式对话（常用参数：`-c`/`--continue` 续接最近会话、`-r`/`--resume <thread_id>` 恢复指定会话、`-w /path` 指定工作区、`-m openai:gpt-4o` 临时指定模型、`--yolo` 自动放行危险命令；退出时也会自动打印一键恢复命令）。
+直接运行 `luban` 即可进入当前目录的交互式对话（常用参数：`-c`/`--continue` 续接最近会话、`-r`/`--resume <thread_id>` 恢复指定会话、`-w /path` 指定工作区、`-m openai:gpt-4o` 临时指定模型、`--yolo` 自动放行危险命令；退出时也会自动打印一键恢复命令）。
 
 - **高危命令审批（HITL）**：默认对 `rm -rf`、`curl | sh` 等高危命令挂起审批：`y` 本次允许 / `s` 本会话记住 / `a` 永久白名单 / `n` 拒绝 / `e` 修改参数；生成中按 `Ctrl+C` 可随时中断当前轮次。
 - **斜杠命令（CLI 与 Web 通用）**：
@@ -68,30 +68,30 @@ dhermes web --port 9000 --workspace /path/to/your/project
 
 ```bash
 # 查看配置 / 修改配置（自动拦截明文密钥写入 config.yaml）
-dhermes config show
-dhermes config set toolsets.subagents_enabled false   # 纯编码场景关闭子 Agent 提速
+luban config show
+luban config set toolsets.subagents_enabled false   # 纯编码场景关闭子 Agent 提速
 
 # 工具、技能、FTS5 历史会话检索
-dhermes tools list
-dhermes skills list
-dhermes skills install obra/superpowers        # 从 GitHub 仓库一键导入技能包（支持 owner/repo、Git URL、本地目录）
-dhermes skills packs                           # 查看已安装的技能包
-dhermes skills remove superpowers              # 按包名一键整包卸载（也支持按单个技能名删除）
-dhermes sessions list
-dhermes sessions search "pytest"
+luban tools list
+luban skills list
+luban skills install obra/superpowers        # 从 GitHub 仓库一键导入技能包（支持 owner/repo、Git URL、本地目录）
+luban skills packs                           # 查看已安装的技能包
+luban skills remove superpowers              # 按包名一键整包卸载（也支持按单个技能名删除）
+luban sessions list
+luban sessions search "pytest"
 
 # 多 Profile 隔离（工作 / 个人 / 实验互不污染）
-dhermes profile create work --clone default
-dhermes --profile work
+luban profile create work --clone default
+luban --profile work
 
 # Cron 定时任务
-dhermes cron add --name daily --schedule "0 9 * * *" --prompt "总结近 24 小时 git 提交"
-dhermes cron list
-dhermes cron tick
+luban cron add --name daily --schedule "0 9 * * *" --prompt "总结近 24 小时 git 提交"
+luban cron list
+luban cron tick
 ```
 
 ### 接入外部 MCP 工具
-在 `~/.deepagents-hermes/config.yaml` 中添加 `mcp_servers`，并在 `toolsets.enabled` 中加入 `"mcp"`：
+在 `~/.luban/config.yaml` 中添加 `mcp_servers`，并在 `toolsets.enabled` 中加入 `"mcp"`：
 ```yaml
 toolsets:
   enabled: ["core", "learning", "automation", "mcp"]
@@ -107,7 +107,7 @@ mcp_servers:
 
 ## 5. Gateway HTTP / SSE / Webhook API
 
-启动 `dhermes web` 后可直接通过 HTTP 调用（完整 Swagger 文档见 `http://127.0.0.1:8765/docs`）：
+启动 `luban web` 后可直接通过 HTTP 调用（完整 Swagger 文档见 `http://127.0.0.1:8765/docs`）：
 
 ```bash
 curl http://127.0.0.1:8765/health

@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "deepagents-hermes"
+name = "luban"
 version = "0.1.0"
-description = "A clean DeepAgents-based reimplementation of Hermes Agent"
+description = "Luban (鲁班) — A lean, self-evolving coding & research AI agent built on DeepAgents"
 requires-python = ">=3.11"
 dependencies = [
     "deepagents>=0.7.41",
@@ -26,14 +26,14 @@ dependencies = [
 ]
 
 [project.scripts]
-dhermes = "deepagents_hermes.cli.app:main"
+luban = "luban.cli.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"deepagents_hermes.gateway" = ["static/*"]
-"deepagents_hermes.skills" = ["defaults/**/*.md"]
+"luban.gateway" = ["static/*"]
+"luban.skills" = ["defaults/**/*.md"]
 
 [tool.ruff]
 line-length = 100

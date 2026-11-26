@@ -12,11 +12,11 @@ import httpx
 import pytest
 from langchain_core.tools import BaseTool, tool
 
-from deepagents_hermes.config import HermesConfig, MCPServerConfig
-from deepagents_hermes.memory import CuratedMemoryStore
-from deepagents_hermes.skills import SkillManager
-from deepagents_hermes.storage import SessionArchive
-from deepagents_hermes.tools import (
+from luban.config import HermesConfig, MCPServerConfig
+from luban.memory import CuratedMemoryStore
+from luban.skills import SkillManager
+from luban.storage import SessionArchive
+from luban.tools import (
     TOOLSETS,
     MCPLoader,
     ToolContext,
@@ -294,7 +294,7 @@ def test_mcp_loader_empty_and_configured_servers(monkeypatch: pytest.MonkeyPatch
                 return [mcp_ping]
 
         monkeypatch.setattr(
-            "deepagents_hermes.tools.mcp_loader.MultiServerMCPClient",
+            "luban.tools.mcp_loader.MultiServerMCPClient",
             _FakeMCPClient,
         )
 

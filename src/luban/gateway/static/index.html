@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Luban · 鲁班工作台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="toggle-left-btn" class="icon-btn active" title="切换会话侧边栏">☰</button>
+      <div class="brand">
+        <div class="brand-logo">鲁</div>
+        <span>Luban · 鲁班</span>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <span id="status-conn" class="pill"><span class="pill-dot"></span><span>已连接</span></span>
+      <button id="status-model" class="pill pill-accent" style="cursor:pointer;" title="点击配置模型">model: 加载中...</button>
+      <span id="status-approval" class="pill pill-warn">deny_dangerous</span>
+      <span id="status-usage" class="pill">tokens: 0</span>
+    </div>
+
+    <div class="topbar-right">
+      <button id="model-cfg-btn" class="icon-btn" title="配置模型与端点">⚙ 模型</button>
+      <button id="auth-btn" class="icon-btn" title="配置 Bearer Token">🔑 Token</button>
+      <button id="theme-btn" class="icon-btn" title="切换明暗主题">☀️</button>
+      <button id="refresh-all-btn" class="icon-btn" title="刷新面板">↻</button>
+      <button id="toggle-right-btn" class="icon-btn active" title="切换右侧工作台">◫</button>
+    </div>
+  </header>
+
+  <main id="workspace" class="workspace">
+    <!-- Left Sidebar: Multi-session manager -->
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <button id="new-chat-btn" class="btn btn-primary" style="width: 100%;">＋ 新建对话</button>
+        <input id="sidebar-filter" class="input" type="search" placeholder="筛选对话或归档会话..." />
+      </div>
+      <div id="session-list" class="session-list"></div>
+    </aside>
+
+    <!-- Center Stage: Chat -->
+    <section class="chat-stage">
+      <div class="chat-subheader">
+        <div class="chat-title-wrap">
+          <span class="badge badge-builtin">会话</span>
+          <span id="active-chat-label" class="chat-title-text">web-default</span>
+        </div>
+        <div class="chat-quick-actions">
+          <button class="btn btn-sm" data-slash="/new" title="开启新上下文线程">/new</button>
+          <button class="btn btn-sm" data-slash="/compress" title="压缩当前上下文">/compress</button>
+          <button class="btn btn-sm" data-slash="/usage" title="查看 Token 用量">/usage</button>
+          <button class="btn btn-sm" data-slash="/undo" title="撤销上一轮">/undo</button>
+          <button class="btn btn-sm" data-slash="/help" title="查看命令帮助">/help</button>
+        </div>
+      </div>
+
+      <div id="messages" class="messages"></div>
+
+      <div class="composer-wrap">
+        <div class="composer-inner">
+          <div id="slash-menu" class="slash-menu"></div>
+          <div class="composer-box">
+            <textarea
+              id="chat-input"
+              rows="1"
+              placeholder="输入消息，或输入 / 呼出斜杠命令与技能（Enter 发送，Shift+Enter 换行）..."
+            ></textarea>
+            <div class="composer-bar">
+              <div class="composer-hints">
+                <label class="toggle-label">
+                  <input id="stream-toggle" type="checkbox" checked />
+                  <span>流式 SSE</span>
+                </label>
+                <span>支持 Markdown / 代码高亮 / 工具时间线</span>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button id="stop-btn" class="btn btn-danger btn-sm" style="display:none;">■ 停止</button>
+                <button id="send-btn" class="btn btn-primary">发送 ↵</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Workbench Inspector (Lightweight 3-column) -->
+    <aside class="inspector">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="memory">记忆</button>
+        <button class="tab" data-tab="skills">技能</button>
+        <button class="tab" data-tab="system">系统</button>
+      </nav>
+      <div id="inspector-body" class="tab-body"></div>
+    </aside>
+  </main>
+
+  <!-- Reusable Modal -->
+  <div id="modal-backdrop" class="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div id="modal-title" class="modal-title"></div>
+        <button id="modal-close" class="icon-btn">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-foot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/markdown.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/inspector.js"></script>
+  <script src="/static/providers.js"></script>
+</body>
+</html>

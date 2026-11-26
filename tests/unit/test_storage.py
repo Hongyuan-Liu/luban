@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 
-from deepagents_hermes.storage import (
+from luban.storage import (
     ArchivedMessage,
     ArchivedSession,
     DiscoveryHit,

@@ -13,8 +13,8 @@ from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
 
-from deepagents_hermes.config import HermesConfig, SecurityConfig, load_config, resolve_paths
-from deepagents_hermes.runtime import (
+from luban.config import HermesConfig, SecurityConfig, load_config, resolve_paths
+from luban.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
     ApprovalRequired,
@@ -27,7 +27,7 @@ from deepagents_hermes.runtime import (
     TurnCompleted,
     TurnError,
 )
-from deepagents_hermes.storage import SessionArchive, open_checkpointer
+from luban.storage import SessionArchive, open_checkpointer
 from tests.conftest import ScriptedFakeChatModel
 
 
@@ -386,7 +386,7 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
         responses=[AIMessage(content="Switched model reply.")],
     )
     monkeypatch.setattr(
-        "deepagents_hermes.agent.models.init_chat_model",
+        "luban.agent.models.init_chat_model",
         lambda spec, **kwargs: switched_llm,
     )
 

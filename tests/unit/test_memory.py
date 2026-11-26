@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from deepagents_hermes.memory import (
+from luban.memory import (
     ENTRY_DELIMITER,
     CuratedMemoryStore,
     MemoryResult,
