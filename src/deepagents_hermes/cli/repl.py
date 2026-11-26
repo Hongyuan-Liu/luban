@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import signal
 import sys
 import uuid
@@ -276,16 +277,8 @@ async def run_repl(
 
                 loop = asyncio.get_running_loop()
                 sigint_installed = False
+                cancel_requested = False
 
-                def _on_sigint(tid: str = current_thread_id) -> None:
-                    runtime.cancel_turn(tid)
-
-                with contextlib.suppress(NotImplementedError, RuntimeError):
-                    loop.add_signal_handler(signal.SIGINT, _on_sigint)
-                    sigint_installed = True
-
-                if tui is not None:
-                    tui.start_turn()
                 turn_task = asyncio.create_task(
                     runtime.run_turn(
                         current_thread_id,
@@ -295,6 +288,37 @@ async def run_repl(
                         pinned_skills=turn_skills,
                     )
                 )
+
+                def _on_sigint(
+                    tid: str = current_thread_id,
+                    task: asyncio.Task[Any] = turn_task,
+                ) -> None:
+                    nonlocal cancel_requested
+                    if cancel_requested:
+                        if tui is not None:
+                            tui.stop_live()
+                        click.echo("\n[强制退出]", err=True)
+                        os._exit(130)
+                    cancel_requested = True
+                    runtime.cancel_turn(tid)
+                    if not task.done():
+                        task.cancel()
+                    if tui is not None:
+                        tui.on_status(
+                            "正在取消当前轮次…（若卡在工具执行中，再按一次 Ctrl+C 强制退出）"
+                        )
+                    else:
+                        click.echo(
+                            "\nCancelling turn... (press Ctrl+C again to force exit)",
+                            err=True,
+                        )
+
+                with contextlib.suppress(NotImplementedError, RuntimeError):
+                    loop.add_signal_handler(signal.SIGINT, _on_sigint)
+                    sigint_installed = True
+
+                if tui is not None:
+                    tui.start_turn()
                 try:
                     await turn_task
                 except asyncio.CancelledError:
@@ -305,6 +329,8 @@ async def run_repl(
                         emit_line("Turn cancelled.")
                 except KeyboardInterrupt:
                     runtime.cancel_turn(current_thread_id)
+                    if not turn_task.done():
+                        turn_task.cancel()
                     if tui is not None:
                         tui.on_status("已取消当前轮次。")
                     else:
@@ -321,8 +347,8 @@ async def run_repl(
                         tui.stop_live()
                     if not turn_task.done():
                         turn_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await turn_task
+                        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                            await asyncio.wait_for(asyncio.shield(turn_task), timeout=2.0)
                     if sigint_installed:
                         with contextlib.suppress(NotImplementedError, RuntimeError):
                             loop.remove_signal_handler(signal.SIGINT)
