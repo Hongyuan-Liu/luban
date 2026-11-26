@@ -15,6 +15,7 @@ import click
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from deepagents_hermes.cli.commands import open_mcp_tools
+from deepagents_hermes.cli.tui import TerminalUI
 from deepagents_hermes.config import HermesConfig, HermesPaths
 from deepagents_hermes.cron import CronStore
 from deepagents_hermes.runtime import (
@@ -95,6 +96,9 @@ async def run_repl(
 ) -> str:
     """Run the interactive Hermes terminal REPL and return the final active `thread_id`."""
     direct_tty = output_fn is None
+    use_rich_tui = (
+        input_fn is input and output_fn is None and sys.stdin.isatty() and sys.stdout.isatty()
+    )
     emit_line: Callable[[str], Any] = _default_output if output_fn is None else output_fn
 
     paths.ensure_dirs()
@@ -119,27 +123,62 @@ async def run_repl(
             personality=personality,
         )
         try:
-            emit_line(
-                f"DeepAgents-Hermes ready (model={runtime.current_model_name()}, "
-                f"thread={current_thread_id}). Type /help for commands or /exit to quit."
-            )
+            tui: TerminalUI | None = None
+            if use_rich_tui:
+                cached_skills = runtime.discover_skills()
+
+                def _status_snapshot() -> dict[str, Any]:
+                    totals = runtime.session_archive.get_usage_totals()
+                    return {
+                        "model": runtime.current_model_name(),
+                        "approval_mode": runtime.bundle.approval_policy.approval_mode,
+                        "thread_id": current_thread_id,
+                        "skills_count": len(cached_skills),
+                        "input_tokens": totals.input_tokens,
+                        "output_tokens": totals.output_tokens,
+                    }
+
+                tui = TerminalUI(
+                    history_file=paths.home / "cli_history",
+                    workspace_dir=workspace_dir,
+                    get_status=_status_snapshot,
+                    get_skills=lambda: cached_skills,
+                )
+                tui.render_banner()
+            else:
+                emit_line(
+                    f"DeepAgents-Hermes ready (model={runtime.current_model_name()}, "
+                    f"thread={current_thread_id}). Type /help for commands or /exit to quit."
+                )
 
             while True:
                 try:
-                    raw = input_fn("\nhermes> ")
+                    raw = await tui.prompt_user() if tui is not None else input_fn("\nhermes> ")
                 except EOFError:
-                    emit_line("Goodbye.")
+                    if tui is not None:
+                        tui.print_goodbye()
+                    else:
+                        emit_line("Goodbye.")
                     break
                 except KeyboardInterrupt:
-                    emit_line("\nInterrupted. Use /exit or /quit to exit.")
+                    if tui is not None:
+                        tui.on_status("已中断。输入 /exit 或按 Ctrl+D 退出。")
+                    else:
+                        emit_line("\nInterrupted. Use /exit or /quit to exit.")
                     continue
 
                 stripped = raw.strip()
                 if not stripped:
                     continue
                 if stripped.lower() in _EXIT_COMMANDS:
-                    emit_line("Goodbye.")
+                    if tui is not None:
+                        tui.print_goodbye()
+                    else:
+                        emit_line("Goodbye.")
                     break
+                if stripped.lower() == "/clear" and tui is not None:
+                    tui.clear_screen()
+                    continue
 
                 prompt_to_run: str | None = stripped
                 turn_skills: list[str] | None = None
@@ -148,13 +187,21 @@ async def run_repl(
                     try:
                         cmd_res = await runtime.handle_slash_command(current_thread_id, stripped)
                     except Exception as exc:  # noqa: BLE001 - keep REPL alive on command failure
-                        emit_line(f"[error] {exc}")
+                        if tui is not None:
+                            tui.on_error(str(exc))
+                        else:
+                            emit_line(f"[error] {exc}")
                         continue
                     if cmd_res.output:
-                        emit_line(cmd_res.output)
+                        if tui is not None:
+                            tui.print_command_output(cmd_res.output)
+                        else:
+                            emit_line(cmd_res.output)
                     if cmd_res.new_thread_id is not None:
                         current_thread_id = cmd_res.new_thread_id
                         pending_pinned_skills.clear()
+                        if tui is not None:
+                            cached_skills = runtime.discover_skills()
                         continue
                     if cmd_res.pinned_skills:
                         for skill_name in cmd_res.pinned_skills:
@@ -178,6 +225,21 @@ async def run_repl(
 
                 def _on_event(event: RuntimeEvent) -> None:
                     nonlocal streamed_any
+                    if tui is not None:
+                        if isinstance(event, TextDelta):
+                            tui.on_text_delta(event.text)
+                        elif isinstance(event, ToolCallStart):
+                            tui.on_tool_start(event.call_id or "", event.name, event.args)
+                        elif isinstance(event, ToolCallResult):
+                            tui.on_tool_result(event.call_id or "", event.name, event.content)
+                        elif isinstance(event, StatusNotice):
+                            tui.on_status(event.message)
+                        elif isinstance(event, TurnCompleted):
+                            tui.on_turn_completed(event.final_text)
+                        elif isinstance(event, TurnError):
+                            tui.on_error(event.error)
+                        return
+
                     if isinstance(event, TextDelta):
                         if direct_tty:
                             click.echo(event.text, nl=False)
@@ -207,6 +269,8 @@ async def run_repl(
                         emit_line(f"[error] {event.error}")
 
                 async def _approval_handler(req: ApprovalRequired) -> ApprovalDecision:
+                    if tui is not None:
+                        return await tui.prompt_approval(req)
                     _flush_newline()
                     return _prompt_approval(req, input_fn, emit_line)
 
@@ -220,6 +284,8 @@ async def run_repl(
                     loop.add_signal_handler(signal.SIGINT, _on_sigint)
                     sigint_installed = True
 
+                if tui is not None:
+                    tui.start_turn()
                 turn_task = asyncio.create_task(
                     runtime.run_turn(
                         current_thread_id,
@@ -232,16 +298,27 @@ async def run_repl(
                 try:
                     await turn_task
                 except asyncio.CancelledError:
-                    _flush_newline()
-                    emit_line("Turn cancelled.")
+                    if tui is not None:
+                        tui.on_status("已取消当前轮次。")
+                    else:
+                        _flush_newline()
+                        emit_line("Turn cancelled.")
                 except KeyboardInterrupt:
                     runtime.cancel_turn(current_thread_id)
-                    _flush_newline()
-                    emit_line("Turn cancelled.")
+                    if tui is not None:
+                        tui.on_status("已取消当前轮次。")
+                    else:
+                        _flush_newline()
+                        emit_line("Turn cancelled.")
                 except Exception as exc:  # noqa: BLE001 - keep interactive REPL alive on turn error
-                    _flush_newline()
-                    emit_line(f"Turn failed: {exc}")
+                    if tui is not None:
+                        tui.on_error(str(exc))
+                    else:
+                        _flush_newline()
+                        emit_line(f"Turn failed: {exc}")
                 finally:
+                    if tui is not None:
+                        tui.stop_live()
                     if not turn_task.done():
                         turn_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError):
