@@ -10,8 +10,10 @@ from typing import Any
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
 from rich.box import ROUNDED
 from rich.console import Console
@@ -129,10 +131,17 @@ class TerminalUI:
         self._get_status = get_status
         self._get_skills = get_skills
         history_file.parent.mkdir(parents=True, exist_ok=True)
+        kb = KeyBindings()
+
+        @kb.add("enter", filter=Condition(lambda: not self._session.default_buffer.text.strip()))
+        def _ignore_empty_enter(event: Any) -> None:
+            del event
+
         self._session: PromptSession[str] = PromptSession(
             history=FileHistory(str(history_file)),
             completer=HermesSlashCompleter(get_skills),
             complete_while_typing=True,
+            key_bindings=kb,
             style=_PROMPT_STYLE,
             bottom_toolbar=self._render_toolbar,
         )
