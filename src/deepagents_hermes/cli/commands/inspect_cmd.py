@@ -9,7 +9,7 @@ import click
 from deepagents_hermes.agent import BUILTIN_SKILLS_DIR
 from deepagents_hermes.cli.commands import get_cli_context
 from deepagents_hermes.config import HermesConfig, HermesPaths, load_config
-from deepagents_hermes.skills import SkillManager
+from deepagents_hermes.skills import SkillManager, install_skills_from_source
 from deepagents_hermes.storage import SessionArchive
 from deepagents_hermes.tools import build_default_registry
 
@@ -99,6 +99,64 @@ def skills_show(ctx: click.Context, name: str) -> None:
     if content is None:
         raise click.ClickException(f"Skill {name!r} not found.")
     click.echo(content.rstrip())
+
+
+@skills_group.command("install")
+@click.argument("source")
+@click.option("--ref", default=None, help="Git branch or tag to checkout when installing from Git.")
+@click.option("--force", is_flag=True, default=False, help="Overwrite existing user skills.")
+@click.option(
+    "--no-guard",
+    is_flag=True,
+    default=False,
+    help="Disable strict ThreatScanner guard during import (for trusted local packs).",
+)
+@click.pass_context
+def skills_install(
+    ctx: click.Context,
+    source: str,
+    ref: str | None,
+    force: bool,
+    no_guard: bool,
+) -> None:
+    """Install skill pack(s) from GitHub `owner/repo`, a Git URL, or a local directory."""
+    paths = get_cli_context(ctx).paths
+    paths.ensure_dirs()
+    try:
+        report = install_skills_from_source(
+            source,
+            paths.skills_dir,
+            ref=ref,
+            force=force,
+            guard=not no_guard,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if report.installed:
+        click.echo(f"已安装 ({len(report.installed)}): {', '.join(report.installed)}")
+    if report.updated:
+        click.echo(f"已更新 ({len(report.updated)}): {', '.join(report.updated)}")
+    if report.skipped:
+        click.echo(
+            f"已跳过（已存在，使用 --force 覆盖）({len(report.skipped)}): {', '.join(report.skipped)}"
+        )
+    if report.failed:
+        for name, err in report.failed:
+            click.echo(f"导入失败 {name}: {err}", err=True)
+    click.echo(f"技能目录：{paths.skills_dir}")
+
+
+@skills_group.command("remove")
+@click.argument("name")
+@click.pass_context
+def skills_remove(ctx: click.Context, name: str) -> None:
+    """Remove an installed user skill from the active profile."""
+    paths = get_cli_context(ctx).paths
+    res = SkillManager(paths.skills_dir).delete(name)
+    if not res.success:
+        raise click.ClickException(res.error or f"Failed to remove skill {name!r}.")
+    click.echo(f"已删除用户技能：{name}")
 
 
 @click.group("sessions")

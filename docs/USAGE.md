@@ -74,6 +74,8 @@ dhermes config set toolsets.subagents_enabled false   # 纯编码场景关闭子
 # 工具、技能、FTS5 历史会话检索
 dhermes tools list
 dhermes skills list
+dhermes skills install obra/superpowers        # 从 GitHub 仓库一键导入技能包（支持 owner/repo、Git URL、本地目录）
+dhermes skills remove brainstorming            # 删除已安装的用户技能
 dhermes sessions list
 dhermes sessions search "pytest"
 
