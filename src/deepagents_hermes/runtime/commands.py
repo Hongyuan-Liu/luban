@@ -57,9 +57,9 @@ class CommandRuntimeProtocol(Protocol):
     async def retry_last_turn(self, thread_id: str) -> tuple[str, str | None]: ...
 
 
-def _recent_resumable_sessions(runtime: CommandRuntimeProtocol, limit: int = 10) -> list[Any]:
+def list_resumable_sessions(archive: SessionArchive, limit: int = 10) -> list[Any]:
     """Return up to *limit* most recent non-cron archived sessions deduplicated by `thread_id`."""
-    raw = runtime.session_archive.browse_sessions(limit=limit * 4, include_cron=False)
+    raw = archive.browse_sessions(limit=limit * 4, include_cron=False)
     seen_threads: set[str] = set()
     unique = []
     for sess in raw:
@@ -75,7 +75,7 @@ def _recent_resumable_sessions(runtime: CommandRuntimeProtocol, limit: int = 10)
 async def _cmd_resume(
     runtime: CommandRuntimeProtocol, thread_id: str, arg: str
 ) -> SlashCommandResult:
-    sessions = _recent_resumable_sessions(runtime, limit=10)
+    sessions = list_resumable_sessions(runtime.session_archive, limit=10)
     if not sessions:
         return SlashCommandResult(handled=True, output="暂无可恢复的历史会话。")
 
@@ -310,4 +310,9 @@ async def dispatch_slash_command(
     )
 
 
-__all__ = ["CommandRuntimeProtocol", "SlashCommandResult", "dispatch_slash_command"]
+__all__ = [
+    "CommandRuntimeProtocol",
+    "SlashCommandResult",
+    "dispatch_slash_command",
+    "list_resumable_sessions",
+]

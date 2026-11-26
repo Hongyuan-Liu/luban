@@ -31,6 +31,7 @@ from deepagents_hermes.runtime import (
     TurnCompleted,
     TurnError,
 )
+from deepagents_hermes.runtime.commands import list_resumable_sessions
 from deepagents_hermes.storage import open_checkpointer
 from deepagents_hermes.tools import MCPLoader
 
@@ -180,6 +181,37 @@ async def run_repl(
                 if stripped.lower() == "/clear" and tui is not None:
                     tui.clear_screen()
                     continue
+                if stripped.lower() == "/resume" and tui is not None:
+                    sessions = list_resumable_sessions(runtime.session_archive, limit=15)
+                    if not sessions:
+                        tui.print_command_output("暂无可恢复的历史会话。")
+                        continue
+                    picker_items: list[tuple[Any, str]] = []
+                    for sess in sessions:
+                        label = (sess.title or "").strip()
+                        if not label:
+                            tr = runtime.session_archive.get_session_transcript(sess.session_id)
+                            if tr is not None:
+                                first_user = next(
+                                    (m.content for m in tr[1] if m.role == "user" and m.content),
+                                    "",
+                                )
+                                label = first_user.strip()
+                        picker_items.append((sess, label or sess.thread_id))
+                    chosen = await tui.select_session(
+                        picker_items, current_thread_id=current_thread_id
+                    )
+                    if chosen is None:
+                        tui.on_status("已取消恢复会话。")
+                        continue
+                    current_thread_id = chosen.thread_id
+                    pending_pinned_skills.clear()
+                    cached_skills = runtime.discover_skills()
+                    transcript = runtime.session_archive.get_session_transcript(chosen.session_id)
+                    tui.render_resumed_session(
+                        chosen, transcript[1] if transcript is not None else []
+                    )
+                    continue
 
                 prompt_to_run: str | None = stripped
                 turn_skills: list[str] | None = None
@@ -193,17 +225,41 @@ async def run_repl(
                         else:
                             emit_line(f"[error] {exc}")
                         continue
-                    if cmd_res.output:
-                        if tui is not None:
-                            tui.print_command_output(cmd_res.output)
-                        else:
-                            emit_line(cmd_res.output)
                     if cmd_res.new_thread_id is not None:
                         current_thread_id = cmd_res.new_thread_id
                         pending_pinned_skills.clear()
                         if tui is not None:
                             cached_skills = runtime.discover_skills()
+                            if stripped.lower().startswith("/resume "):
+                                matched = next(
+                                    (
+                                        s
+                                        for s in list_resumable_sessions(
+                                            runtime.session_archive, limit=20
+                                        )
+                                        if s.thread_id == current_thread_id
+                                    ),
+                                    None,
+                                )
+                                if matched is not None:
+                                    tr = runtime.session_archive.get_session_transcript(
+                                        matched.session_id
+                                    )
+                                    tui.render_resumed_session(
+                                        matched, tr[1] if tr is not None else []
+                                    )
+                                    continue
+                        if cmd_res.output:
+                            if tui is not None:
+                                tui.print_command_output(cmd_res.output)
+                            else:
+                                emit_line(cmd_res.output)
                         continue
+                    if cmd_res.output:
+                        if tui is not None:
+                            tui.print_command_output(cmd_res.output)
+                        else:
+                            emit_line(cmd_res.output)
                     if cmd_res.pinned_skills:
                         for skill_name in cmd_res.pinned_skills:
                             if skill_name not in pending_pinned_skills:

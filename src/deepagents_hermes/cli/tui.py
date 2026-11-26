@@ -7,13 +7,15 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from prompt_toolkit import PromptSession
+from prompt_toolkit import Application, PromptSession
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import HTML
+from prompt_toolkit.formatted_text import HTML, StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import HSplit, Layout, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import Style
 from rich.box import ROUNDED
 from rich.console import Console
@@ -29,7 +31,7 @@ from deepagents_hermes.runtime import ApprovalDecision, ApprovalRequired
 
 _BUILTIN_SLASH_ITEMS: tuple[tuple[str, str], ...] = (
     ("/new", "归档当前段并开启新上下文线程"),
-    ("/resume", "查看最近历史会话或恢复指定会话（/resume 1 / last）"),
+    ("/resume", "交互式选择并切入历史会话（↑/↓ 选择 · Enter 切入）"),
     ("/compress", "压缩当前对话历史并切分归档"),
     ("/usage", "查看当前会话与历史累计 Token 用量"),
     ("/undo", "撤销上一轮对话状态"),
@@ -51,6 +53,12 @@ _PROMPT_STYLE = Style.from_dict(
         "completion-menu.completion.current": "bg:#4f46e5 #ffffff bold",
         "completion-menu.meta.completion": "bg:#151b28 #94a3b8",
         "completion-menu.meta.completion.current": "bg:#4f46e5 #e0e7ff",
+        "picker-title": "bold #a5b4fc",
+        "picker-hint": "#94a3b8",
+        "picker-item": "#cbd5e1",
+        "picker-meta": "#64748b",
+        "picker-selected": "bg:#4f46e5 #ffffff bold",
+        "picker-selected-meta": "bg:#4f46e5 #e0e7ff",
     }
 )
 
@@ -316,6 +324,140 @@ class TerminalUI:
 
     def print_goodbye(self) -> None:
         self.console.print(Text("\n再见！会话历史已自动归档。", style="dim #94a3b8"))
+
+    async def select_session(
+        self,
+        sessions: list[tuple[Any, str]],
+        *,
+        current_thread_id: str,
+    ) -> Any | None:
+        """Open an inline arrow-key session picker and return the chosen `ArchivedSession`."""
+        if not sessions:
+            return None
+
+        selected_idx = 0
+        # Default highlight to the latest non-current session if available
+        for idx, (sess, _) in enumerate(sessions):
+            if sess.thread_id != current_thread_id:
+                selected_idx = idx
+                break
+
+        def _render_picker() -> StyleAndTextTuples:
+            fragments: StyleAndTextTuples = [
+                ("class:picker-title", "  ✦ 选择要恢复的历史会话  "),
+                ("class:picker-hint", "(↑/↓ 选择 · Enter 切入会话 · Esc/q 取消)\n\n"),
+            ]
+            for idx, (sess, label) in enumerate(sessions):
+                is_sel = idx == selected_idx
+                prefix = "  ❯ " if is_sel else "    "
+                marker = " (当前)" if sess.thread_id == current_thread_id else ""
+                stamp = (sess.started_at or "")[:16].replace("T", " ")
+                title = label.replace("\n", " ").strip()
+                if len(title) > 42:
+                    title = f"{title[:39]}..."
+                primary = f"{prefix}{title or sess.thread_id}{marker}"
+                meta = f"  [{sess.thread_id} · {sess.message_count} 条 · {sess.model or '-'} · {stamp}]\n"
+                if is_sel:
+                    fragments.append(("class:picker-selected", primary))
+                    fragments.append(("class:picker-selected-meta", meta))
+                else:
+                    fragments.append(("class:picker-item", primary))
+                    fragments.append(("class:picker-meta", meta))
+            return fragments
+
+        kb = KeyBindings()
+
+        @kb.add("up")
+        @kb.add("k")
+        def _up(event: Any) -> None:
+            nonlocal selected_idx
+            del event
+            selected_idx = (selected_idx - 1) % len(sessions)
+
+        @kb.add("down")
+        @kb.add("j")
+        def _down(event: Any) -> None:
+            nonlocal selected_idx
+            del event
+            selected_idx = (selected_idx + 1) % len(sessions)
+
+        @kb.add("enter")
+        def _confirm(event: Any) -> None:
+            event.app.exit(result=sessions[selected_idx][0])
+
+        @kb.add("escape")
+        @kb.add("q")
+        @kb.add("c-c")
+        @kb.add("c-d")
+        def _cancel(event: Any) -> None:
+            event.app.exit(result=None)
+
+        body = Window(
+            content=FormattedTextControl(_render_picker),
+            dont_extend_height=True,
+        )
+        app: Application[Any] = Application(
+            layout=Layout(HSplit([body])),
+            key_bindings=kb,
+            style=_PROMPT_STYLE,
+            full_screen=False,
+            erase_when_done=True,
+        )
+        return await app.run_async()
+
+    def render_resumed_session(
+        self,
+        session: Any,
+        messages: list[Any],
+        *,
+        preview_count: int = 6,
+    ) -> None:
+        """Render a resumed-session banner and recent message preview."""
+        stamp = (session.started_at or "")[:16].replace("T", " ")
+        title = (session.title or "").replace("\n", " ").strip()
+        header = Text()
+        header.append(f"线程: {session.thread_id}", style="bold #a5b4fc")
+        header.append(
+            f"  ·  {session.message_count} 条消息  ·  {session.model or '-'}  ·  {stamp}",
+            style="dim #94a3b8",
+        )
+        if title:
+            header.append(f"\n标题: {title}", style="#e2e8f0")
+
+        self.console.print(
+            Panel(
+                header,
+                title="[bold #34d399]↺ 已切入历史会话[/]",
+                border_style="#10b981",
+                box=ROUNDED,
+                padding=(0, 2),
+            )
+        )
+
+        visible = [
+            m for m in messages if m.role in {"user", "assistant"} and (m.content or "").strip()
+        ]
+        if visible:
+            recent = visible[-preview_count:]
+            if len(visible) > preview_count:
+                self.console.print(
+                    Text(
+                        f"  … 已省略前面 {len(visible) - preview_count} 条历史消息 …",
+                        style="dim #64748b",
+                    )
+                )
+            for msg in recent:
+                snippet = " ".join(msg.content.strip().splitlines())
+                if len(snippet) > 140:
+                    snippet = f"{snippet[:137]}..."
+                line = Text()
+                if msg.role == "user":
+                    line.append("  ❯ ", style="bold #818cf8")
+                    line.append(snippet, style="#e2e8f0")
+                else:
+                    line.append("  ◆ ", style="bold #34d399")
+                    line.append(snippet, style="#94a3b8")
+                self.console.print(line)
 
     async def prompt_approval(self, req: ApprovalRequired) -> ApprovalDecision:
         """Render a rich amber approval card for dangerous shell commands."""

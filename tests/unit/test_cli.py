@@ -574,3 +574,45 @@ def test_cli_and_gateway_wire_mcp_loader_and_exclude_from_webhook(
     assert len(loader_calls) == 3
     assert "mcp_ping" in gw_captured["chat_tools"]
     assert "mcp_ping" not in gw_captured["webhook_tools"]
+
+
+def test_tui_render_resumed_session_displays_banner_and_recent_messages(tmp_path: Path) -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from deepagents_hermes.cli.tui import TerminalUI
+    from deepagents_hermes.storage import SessionArchive
+
+    archive = SessionArchive(tmp_path / "archive.db")
+    try:
+        sess = archive.create_session(
+            "sess-1",
+            "thread-resumed",
+            source="cli",
+            model="openai:qwen4-max",
+            title="Refactor auth flow",
+        )
+        archive.append_message("sess-1", "user", "Let us refactor auth")
+        archive.append_message("sess-1", "assistant", "Sure, starting with token checks.")
+        transcript = archive.get_session_transcript("sess-1")
+        assert transcript is not None
+        sess_loaded, msgs = transcript
+    finally:
+        archive.close()
+
+    buf = StringIO()
+    tui = TerminalUI(
+        history_file=tmp_path / "hist",
+        workspace_dir=tmp_path,
+        get_status=lambda: {"model": "openai:qwen4-max", "thread_id": "thread-resumed"},
+        get_skills=list,
+    )
+    tui.console = Console(file=buf, width=100, force_terminal=False)
+    tui.render_resumed_session(sess_loaded, msgs)
+    rendered = buf.getvalue()
+    assert "thread-resumed" in rendered
+    assert "Refactor auth flow" in rendered
+    assert "Let us refactor auth" in rendered
+    assert "Sure, starting with token checks." in rendered
+    assert sess.session_id == "sess-1"
