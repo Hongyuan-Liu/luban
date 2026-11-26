@@ -99,7 +99,7 @@ def test_skill_manager_frontmatter_validation(tmp_path: Path) -> None:
 
 
 def test_builtin_skill_creator_default_is_valid_and_safe() -> None:
-    defaults_dir = Path(__file__).resolve().parents[2] / "src" / "luban" / "skills" / "defaults"
+    defaults_dir = Path(__file__).resolve().parents[2] / "luban" / "skills" / "defaults"
     mgr = SkillManager(defaults_dir)
     skills = mgr.list_skills()
     assert any(s["name"] == "skill-creator" for s in skills)

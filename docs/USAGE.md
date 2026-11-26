@@ -131,5 +131,5 @@ curl -X POST http://127.0.0.1:8765/v1/webhook/github \
   ```bash
   source .venv/bin/activate
   pytest -q -W error
-  ruff check src tests
+  ruff check luban tests
   ```
