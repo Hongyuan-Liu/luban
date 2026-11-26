@@ -29,6 +29,7 @@ from deepagents_hermes.runtime import ApprovalDecision, ApprovalRequired
 
 _BUILTIN_SLASH_ITEMS: tuple[tuple[str, str], ...] = (
     ("/new", "归档当前段并开启新上下文线程"),
+    ("/resume", "查看最近历史会话或恢复指定会话（/resume 1 / last）"),
     ("/compress", "压缩当前对话历史并切分归档"),
     ("/usage", "查看当前会话与历史累计 Token 用量"),
     ("/undo", "撤销上一轮对话状态"),

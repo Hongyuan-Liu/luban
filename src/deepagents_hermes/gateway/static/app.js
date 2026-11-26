@@ -12,6 +12,7 @@
 
   const SLASH_COMMANDS = [
     { cmd: '/new', desc: '开启新上下文线程并归档当前段' },
+    { cmd: '/resume', desc: '查看并恢复最近的历史会话（/resume 1 或 /resume last）' },
     { cmd: '/compress', desc: '压缩当前对话历史并切分归档' },
     { cmd: '/usage', desc: '查看当前会话与历史累计 Token 用量' },
     { cmd: '/undo', desc: '撤销上一轮对话状态' },

@@ -54,6 +54,7 @@ dhermes web --port 9000 --workspace /path/to/your/project
 | 命令 | 作用 |
 | --- | --- |
 | `/new` | 归档当前段并开启全新上下文线程（让新写入的记忆/技能进入 System Prompt） |
+| `/resume [序号\|id\|last]` | 列出最近历史会话，或按序号 / `last` / `thread_id` 一键恢复继续对话 |
 | `/compress` | 压缩当前对话历史并切分归档谱系 |
 | `/usage` | 查看当前会话与历史累计 Token / Cache 命中 / 工具调用统计 |
 | `/undo` / `/retry` | 基于 Checkpointer 时间旅行撤销上一轮 / 重发刚才被撤销的问题 |

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from deepagents_hermes.config import HermesConfig
 from deepagents_hermes.middleware.context import BUILTIN_PERSONALITIES
@@ -15,6 +15,7 @@ _SLASH_CMD_RE = re.compile(r"^/([a-zA-Z0-9_-]+)(?:\s+(.*))?$", re.DOTALL)
 
 _HELP_TEXT = """可用斜杠命令：
   /new, /reset           开启新会话线程（刷新冻结的上下文、记忆与技能索引）
+  /resume [序号|id|last] 查看最近历史会话，或恢复指定会话继续对话
   /model [spec]          查看或切换当前对话模型
   /personality [name]    查看或切换人格设定（在新会话中生效，保护当前缓存）
   /skills                列出可用技能
@@ -54,6 +55,86 @@ class CommandRuntimeProtocol(Protocol):
     async def compress_thread(self, thread_id: str) -> str: ...
     async def undo_last_turn(self, thread_id: str) -> str: ...
     async def retry_last_turn(self, thread_id: str) -> tuple[str, str | None]: ...
+
+
+def _recent_resumable_sessions(runtime: CommandRuntimeProtocol, limit: int = 10) -> list[Any]:
+    """Return up to *limit* most recent non-cron archived sessions deduplicated by `thread_id`."""
+    raw = runtime.session_archive.browse_sessions(limit=limit * 4, include_cron=False)
+    seen_threads: set[str] = set()
+    unique = []
+    for sess in raw:
+        if sess.thread_id in seen_threads:
+            continue
+        seen_threads.add(sess.thread_id)
+        unique.append(sess)
+        if len(unique) >= limit:
+            break
+    return unique
+
+
+async def _cmd_resume(
+    runtime: CommandRuntimeProtocol, thread_id: str, arg: str
+) -> SlashCommandResult:
+    sessions = _recent_resumable_sessions(runtime, limit=10)
+    if not sessions:
+        return SlashCommandResult(handled=True, output="暂无可恢复的历史会话。")
+
+    if not arg:
+        lines = [
+            "最近可恢复的会话（输入 /resume <序号>、/resume last 或 /resume <thread_id> 恢复）："
+        ]
+        for idx, sess in enumerate(sessions, 1):
+            marker = " (当前)" if sess.thread_id == thread_id else ""
+            stamp = (sess.started_at or "")[:16].replace("T", " ")
+            title = (sess.title or "").replace("\n", " ").strip()
+            if len(title) > 48:
+                title = f"{title[:45]}..."
+            title_part = f" | {title}" if title else ""
+            lines.append(
+                f"  [{idx}] {sess.thread_id}{marker} | {sess.message_count} 条消息 | "
+                f"{sess.model or '-'} | {stamp}{title_part}"
+            )
+        return SlashCommandResult(handled=True, output="\n".join(lines))
+
+    needle = arg.strip()
+    target = None
+    if needle.lower() == "last":
+        target = next((s for s in sessions if s.thread_id != thread_id), sessions[0])
+    elif needle.isdigit():
+        idx = int(needle)
+        if 1 <= idx <= len(sessions):
+            target = sessions[idx - 1]
+        else:
+            return SlashCommandResult(
+                handled=True,
+                output=f"无效序号 {idx}，请输入 1 ~ {len(sessions)} 之间的数字。",
+            )
+    else:
+        for sess in sessions:
+            if (
+                sess.thread_id == needle
+                or sess.session_id == needle
+                or sess.thread_id.startswith(needle)
+                or sess.session_id.startswith(needle)
+            ):
+                target = sess
+                break
+
+    if target is None:
+        return SlashCommandResult(
+            handled=True,
+            output=f"未找到匹配 '{needle}' 的历史会话。输入 /resume 查看可恢复列表。",
+        )
+
+    title_hint = f"（{target.title[:40]}）" if target.title else ""
+    return SlashCommandResult(
+        handled=True,
+        output=(
+            f"已恢复会话线程：{target.thread_id}{title_hint}，"
+            f"共 {target.message_count} 条归档消息，可直接继续对话。"
+        ),
+        new_thread_id=target.thread_id,
+    )
 
 
 async def _cmd_new(runtime: CommandRuntimeProtocol, thread_id: str, arg: str) -> SlashCommandResult:
@@ -173,6 +254,7 @@ _CommandFn = Callable[[CommandRuntimeProtocol, str, str], Awaitable[SlashCommand
 _BUILTIN_COMMANDS: dict[str, _CommandFn] = {
     "new": _cmd_new,
     "reset": _cmd_new,
+    "resume": _cmd_resume,
     "model": _cmd_model,
     "personality": _cmd_personality,
     "skills": _cmd_skills,

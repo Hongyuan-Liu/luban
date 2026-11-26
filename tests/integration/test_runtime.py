@@ -787,3 +787,72 @@ def test_runtime_undo_skips_arbitrary_lc_source_and_compress_guards_interrupt_an
                 runtime.close()
 
     asyncio.run(_run())
+
+
+def test_runtime_slash_resume_lists_and_switches_thread(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Alpha reply"),
+            AIMessage(content="Beta reply"),
+            AIMessage(content="Alpha continued"),
+        ]
+    )
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+            )
+            try:
+                # 1. Empty archive
+                empty = await runtime.handle_slash_command("thread-fresh", "/resume")
+                assert empty.handled and "暂无可恢复" in empty.output
+                assert empty.new_thread_id is None
+
+                # 2. Populate two threads
+                await runtime.run_turn("thread-alpha", "remember alpha secret")
+                await runtime.run_turn("thread-beta", "hello beta")
+
+                listing = await runtime.handle_slash_command("thread-beta", "/resume")
+                assert listing.handled and listing.new_thread_id is None
+                assert "thread-alpha" in listing.output
+                assert "thread-beta (当前)" in listing.output
+
+                # 3. /resume last switches to the latest non-current thread
+                res_last = await runtime.handle_slash_command("thread-beta", "/resume last")
+                assert res_last.handled and res_last.new_thread_id == "thread-alpha"
+
+                # 4. /resume 1 selects the first listed thread
+                res_idx = await runtime.handle_slash_command("thread-fresh", "/resume 1")
+                assert res_idx.handled and res_idx.new_thread_id in {"thread-alpha", "thread-beta"}
+
+                # 5. /resume <prefix> matches thread_id prefix and restores checkpoint history
+                res_prefix = await runtime.handle_slash_command("thread-beta", "/resume thread-a")
+                assert res_prefix.handled and res_prefix.new_thread_id == "thread-alpha"
+                cont = await runtime.run_turn(res_prefix.new_thread_id, "what did we discuss?")
+                assert cont.final_text == "Alpha continued"
+                last_call_texts = [str(m.content) for m in llm.recorded_calls[-1]]
+                assert any("remember alpha secret" in t for t in last_call_texts)
+
+                # 6. Invalid index & unknown target
+                bad_idx = await runtime.handle_slash_command("thread-beta", "/resume 99")
+                assert (
+                    bad_idx.handled
+                    and bad_idx.new_thread_id is None
+                    and "无效序号" in bad_idx.output
+                )
+                missing = await runtime.handle_slash_command("thread-beta", "/resume nope-xyz")
+                assert (
+                    missing.handled
+                    and missing.new_thread_id is None
+                    and "未找到匹配" in missing.output
+                )
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
