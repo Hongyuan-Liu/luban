@@ -31,6 +31,8 @@ flowchart TD
 
 ## 2. 快速开始（Quickstart）
 
+> 📘 **完整实操手册**：包含 Web 工作台、Cherry Studio 风格模型配置、REPL 斜杠命令、记忆/技能/FTS5/Cron/MCP 用法及 FAQ，请直接查阅 **[docs/USAGE.md](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/docs/USAGE.md)**。
+
 ### 2.1 环境准备
 
 仓库内置 `.venv`（Python 3.13），已安装全部运行时与测试依赖（见 [`pyproject.toml`](file:///home/liuhongyuan/workspace/experiments/deepagents_hermes/pyproject.toml)）。在本仓库离线 `.venv` 中直接通过 `.venv/bin/python -m deepagents_hermes` 调用 CLI；若需使用 `dhermes` 命令行入口，可先执行可编辑安装：`pip install --no-build-isolation --no-deps -e .`。
