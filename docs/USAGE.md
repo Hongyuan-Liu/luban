@@ -40,7 +40,7 @@ dhermes web --port 9000 --workspace /path/to/your/project
 | **顶部栏** | 左右面板折叠、连接状态、**`⚙ 模型`**（Cherry Studio 风格双栏管理）、`🔑 Token`、明暗双主题切换 |
 | **左侧会话栏** | 「＋ 新建对话」、切换多个 Web 会话、筛选、点击预览 SQLite 历史归档会话 |
 | **中间对话区** | SSE 流式输出、Markdown/表格/代码高亮与一键复制、可折叠工具调用时间线、输入 `/` 呼出命令与技能补全、一键停止 |
-| **右侧 5 面板** | **记忆**（`MEMORY.md`/`USER.md` 预算进度条 + 在线增删改）、**技能**（新建/编辑/删除 `SKILL.md` + 一键填入 `/<skill>`）、**检索**（SQLite FTS5 全文检索）、**定时**（创建/启停/删除 Cron）、**系统**（模型快捷切换下拉 + Token/Cache 统计） |
+| **右侧 3 面板** | **记忆**（`MEMORY.md`/`USER.md` 预算进度条 + 在线增删改）、**技能**（新建/编辑/删除 `SKILL.md` + 一键填入 `/<skill>`）、**系统**（模型快捷切换下拉 + Token/Cache 统计） |
 
 ---
 
@@ -60,7 +60,6 @@ dhermes web --port 9000 --workspace /path/to/your/project
 | `/undo` / `/retry` | 基于 Checkpointer 时间旅行撤销上一轮 / 重发刚才被撤销的问题 |
 | `/skills` / `/<技能名>` | 列出全部技能 / 在当前会话立即可用指定技能（不破坏 Prompt Cache） |
 | `/model <spec>` | 仅 CLI 可用：会话内热切换模型 |
-| `/personality <名称>` | 仅 CLI 可用：切换助手人格（`/new` 后生效） |
 | `/stop` / `/help` | 取消执行中的轮次 / 显示命令帮助 |
 
 ---

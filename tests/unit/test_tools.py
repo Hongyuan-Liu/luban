@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,15 +18,12 @@ from deepagents_hermes.skills import SkillManager
 from deepagents_hermes.storage import SessionArchive
 from deepagents_hermes.tools import (
     TOOLSETS,
-    CronStoreProtocol,
     MCPLoader,
     ToolContext,
     build_default_registry,
-    create_cron_tool,
     create_memory_tool,
     create_session_search_tool,
     create_skill_manage_tool,
-    create_todo_tool,
     create_web_fetch_tool,
 )
 
@@ -36,7 +32,6 @@ def _make_tool_context(
     tmp_path: Path,
     cfg: HermesConfig,
     *,
-    cron_store: Any | None = None,
     current_thread_id: str | None = None,
 ) -> ToolContext:
     memory_store = CuratedMemoryStore(
@@ -54,62 +49,32 @@ def _make_tool_context(
         memory_store=memory_store,
         skill_manager=skill_manager,
         session_archive=session_archive,
-        cron_store=cron_store,
         current_thread_id=current_thread_id,
     )
 
 
-def test_toolset_registry_narrow_waist_and_check_fn(tmp_path: Path) -> None:
+def test_toolset_registry_and_check_fn(tmp_path: Path) -> None:
     cfg = HermesConfig()
     ctx = _make_tool_context(tmp_path, cfg)
     disabled_cfg = HermesConfig()
-    disabled_cfg.cron.enabled = False
     disabled_cfg.memory.enabled = False
     disabled_ctx = _make_tool_context(tmp_path, disabled_cfg)
     try:
         registry = build_default_registry()
 
-        assert set(TOOLSETS) >= {
-            "core",
-            "learning",
-            "automation",
-            "web",
-            "mcp",
-            "webhook_safe",
-            "full",
-        }
+        assert set(TOOLSETS) == {"learning", "web", "mcp", "full"}
 
         default_names = {t.name for t in registry.build_tools(ctx, enabled_toolsets=["learning"])}
         assert default_names == {"memory", "skill_manage", "session_search"}
 
-        webhook_names = {
-            t.name for t in registry.build_tools(ctx, enabled_toolsets=["webhook_safe"])
-        }
-        assert "cronjob" not in webhook_names
-        assert "skill_manage" not in webhook_names
-        assert "memory" not in webhook_names
-        assert "todo" in webhook_names
-
-        # Combined webhook_safe still acts as a narrow-waist guard (no learning/automation leaks)
-        combined_webhook = {
-            t.name for t in registry.build_tools(ctx, enabled_toolsets=["learning", "webhook_safe"])
-        }
-        assert "cronjob" not in combined_webhook
-        assert "skill_manage" not in combined_webhook
-        assert "memory" not in combined_webhook
-        assert "session_search" not in combined_webhook
-        assert combined_webhook == {"todo", "web_fetch"}
-
-        # check_fn gates cronjob when config.cron.enabled is False and memory when memory.enabled is False
+        # check_fn gates memory when memory.enabled is False
         full_names = {t.name for t in registry.build_tools(disabled_ctx, enabled_toolsets=["full"])}
-        assert "cronjob" not in full_names
         assert "memory" not in full_names
-        assert {"todo", "skill_manage", "session_search", "web_fetch"} <= full_names
+        assert {"skill_manage", "session_search", "web_fetch"} <= full_names
 
         catalog = {entry["name"]: entry for entry in registry.describe_catalog(disabled_cfg)}
-        assert catalog["cronjob"]["available"] is False
         assert catalog["memory"]["available"] is False
-        assert catalog["todo"]["enabled"] is True
+        assert catalog["skill_manage"]["enabled"] is True
 
         @tool
         def custom_extra(x: str) -> str:
@@ -118,35 +83,15 @@ def test_toolset_registry_narrow_waist_and_check_fn(tmp_path: Path) -> None:
 
         with_extra = {
             t.name
-            for t in registry.build_tools(
-                ctx, enabled_toolsets=["core"], extra_tools=[custom_extra]
-            )
+            for t in registry.build_tools(ctx, enabled_toolsets=["web"], extra_tools=[custom_extra])
         }
-        assert with_extra == {"todo", "custom_extra"}
-
-        # webhook_safe must also block extra_tools (such as MCP tools)
-        webhook_with_extra = {
-            t.name
-            for t in registry.build_tools(
-                ctx, enabled_toolsets=["webhook_safe"], extra_tools=[custom_extra]
-            )
-        }
-        assert "custom_extra" not in webhook_with_extra
-        assert webhook_with_extra == {"todo", "web_fetch"}
-        combined_webhook_extra = {
-            t.name
-            for t in registry.build_tools(
-                ctx, enabled_toolsets=["full", "webhook_safe"], extra_tools=[custom_extra]
-            )
-        }
-        assert "custom_extra" not in combined_webhook_extra
-        assert combined_webhook_extra == {"todo", "web_fetch"}
+        assert with_extra == {"web_fetch", "custom_extra"}
     finally:
         ctx.session_archive.close()
         disabled_ctx.session_archive.close()
 
 
-def test_memory_skill_search_and_todo_tools_invoke_cleanly(tmp_path: Path) -> None:
+def test_memory_skill_and_search_tools_invoke_cleanly(tmp_path: Path) -> None:
     ctx = _make_tool_context(tmp_path, HermesConfig(), current_thread_id="thread-current")
     try:
         mem_tool = create_memory_tool(ctx.memory_store)
@@ -241,53 +186,6 @@ def test_memory_skill_search_and_todo_tools_invoke_cleanly(tmp_path: Path) -> No
         )
         assert scroll_out["mode"] == "scroll"
         assert len(scroll_out["messages"]) == 2
-
-        todo_tool = create_todo_tool()
-        # Thread-scoped todo isolation
-        assert "config" not in (todo_tool.args_schema.model_fields if todo_tool.args_schema else {})
-        todo_tool.invoke(
-            {"action": "add", "content": "Thread A task"},
-            config={"configurable": {"thread_id": "thread-a"}},
-        )
-        todo_b_get = json.loads(
-            todo_tool.invoke({"action": "get"}, config={"configurable": {"thread_id": "thread-b"}})
-        )
-        assert todo_b_get["items"] == []
-        todo_a_get = json.loads(
-            todo_tool.invoke({"action": "get"}, config={"configurable": {"thread_id": "thread-a"}})
-        )
-        assert [i["content"] for i in todo_a_get["items"]] == ["Thread A task"]
-        t_out = json.loads(
-            todo_tool.invoke(
-                {
-                    "action": "set",
-                    "items": [{"id": "1", "content": "Write tests", "status": "in_progress"}],
-                }
-            )
-        )
-        assert t_out["items"][0]["status"] == "in_progress"
-        u_out = json.loads(todo_tool.invoke({"action": "update", "id": "1", "status": "completed"}))
-        assert u_out["items"][0]["status"] == "completed"
-        c_out = json.loads(todo_tool.invoke({"action": "clear"}))
-        assert c_out["items"] == []
-
-        # Non-sequential IDs must not collide when adding without explicit IDs
-        todo_tool.invoke({"action": "set", "items": [{"id": "2", "content": "Existing item #2"}]})
-        added_single = json.loads(todo_tool.invoke({"action": "add", "content": "Next item"}))
-        assert added_single["success"] is True
-        assert [item["id"] for item in added_single["items"]] == ["2", "3"]
-
-        added_batch = json.loads(
-            todo_tool.invoke(
-                {
-                    "action": "add",
-                    "items": [{"content": "Batch A"}, {"content": "Batch B"}],
-                }
-            )
-        )
-        assert added_batch["success"] is True
-        ids = [item["id"] for item in added_batch["items"]]
-        assert len(ids) == 4 and len(set(ids)) == 4
     finally:
         ctx.session_archive.close()
 
@@ -368,113 +266,6 @@ def test_web_fetch_rejects_private_loopback_urls(monkeypatch: pytest.MonkeyPatch
     assert ok_out["success"] is True
     assert ok_out["content"] == "Hello"
     assert ok_out["truncated"] is True
-
-
-def test_cron_tool_protocol_and_operations(tmp_path: Path) -> None:
-    unconfigured = create_cron_tool(None)
-    err_out = json.loads(unconfigured.invoke({"action": "list"}))
-    assert err_out["success"] is False and "not configured" in err_out["error"].lower()
-
-    @dataclass
-    class _FakeJob:
-        job_id: str
-        name: str
-        schedule: str
-        prompt: str
-        delivery_target: str
-        enabled: bool
-
-    class _FakeCronStore:
-        def __init__(self) -> None:
-            self._jobs: dict[str, _FakeJob] = {}
-
-        def list_jobs(self) -> list[_FakeJob]:
-            return list(self._jobs.values())
-
-        def get_job(self, job_id: str) -> _FakeJob | None:
-            return self._jobs.get(job_id)
-
-        def create_job(
-            self,
-            *,
-            name: str,
-            schedule: str,
-            prompt: str,
-            delivery_target: str = "local",
-            enabled: bool = True,
-        ) -> _FakeJob:
-            job = _FakeJob(
-                job_id="job-1",
-                name=name,
-                schedule=schedule,
-                prompt=prompt,
-                delivery_target=delivery_target,
-                enabled=enabled,
-            )
-            self._jobs[job.job_id] = job
-            return job
-
-        def update_job(self, job_id: str, **updates: Any) -> _FakeJob | None:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return None
-            for key, val in updates.items():
-                setattr(job, key, val)
-            return job
-
-        def remove_job(self, job_id: str) -> bool:
-            return self._jobs.pop(job_id, None) is not None
-
-    store = _FakeCronStore()
-    assert isinstance(store, CronStoreProtocol)
-    tool = create_cron_tool(store)
-
-    created = json.loads(
-        tool.invoke(
-            {
-                "action": "create",
-                "name": "daily-summary",
-                "schedule": "0 9 * * *",
-                "prompt": "Summarize yesterday",
-            }
-        )
-    )
-    assert created["success"] is True and created["job"]["job_id"] == "job-1"
-
-    listed = json.loads(tool.invoke({"action": "list"}))
-    assert listed["success"] is True and len(listed["jobs"]) == 1
-
-    updated = json.loads(tool.invoke({"action": "update", "job_id": "job-1", "enabled": False}))
-    assert updated["success"] is True and updated["job"]["enabled"] is False
-
-    removed = json.loads(tool.invoke({"action": "remove", "job_id": "job-1"}))
-    assert removed["success"] is True and removed["removed"] is True
-
-    # Registry passes config.cron.default_delivery_target to cron_tool
-    cfg_target = HermesConfig()
-    cfg_target.cron.default_delivery_target = "telegram:777"
-    target_ctx = _make_tool_context(tmp_path, cfg_target, cron_store=store)
-    try:
-        reg_tools = {
-            t.name: t
-            for t in build_default_registry().build_tools(
-                target_ctx, enabled_toolsets=["automation"]
-            )
-        }
-        cfg_created = json.loads(
-            reg_tools["cronjob"].invoke(
-                {
-                    "action": "create",
-                    "name": "cfg-target-job",
-                    "schedule": "0 8 * * *",
-                    "prompt": "Check",
-                }
-            )
-        )
-        assert cfg_created["success"] is True
-        assert cfg_created["job"]["delivery_target"] == "telegram:777"
-    finally:
-        target_ctx.session_archive.close()
 
 
 def test_mcp_loader_empty_and_configured_servers(monkeypatch: pytest.MonkeyPatch) -> None:

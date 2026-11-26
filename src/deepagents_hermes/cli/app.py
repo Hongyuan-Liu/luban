@@ -1,4 +1,4 @@
-"""Top-level `dhermes` Click CLI group and `chat` / `run` commands."""
+"""Top-level `dhermes` Click CLI group and `chat` / `run` / `web` commands."""
 
 from __future__ import annotations
 
@@ -18,17 +18,14 @@ from deepagents_hermes.cli.commands import (
     with_model_override,
 )
 from deepagents_hermes.cli.commands.config_cmd import config_group
-from deepagents_hermes.cli.commands.cron_cmd import cron_group
-from deepagents_hermes.cli.commands.gateway_cmd import gateway_group
 from deepagents_hermes.cli.commands.inspect_cmd import (
     sessions_group,
     skills_group,
     tools_group,
 )
-from deepagents_hermes.cli.commands.profile import profile_group
 from deepagents_hermes.cli.repl import run_repl
 from deepagents_hermes.config import load_config, resolve_paths, setup_logging
-from deepagents_hermes.cron import CronStore
+from deepagents_hermes.gateway import serve_web_workbench
 from deepagents_hermes.runtime import (
     AgentSessionRuntime,
     RuntimeEvent,
@@ -79,7 +76,6 @@ def _resolve_startup_thread_id(
 
 
 @click.group(invoke_without_command=True)
-@click.option("--profile", default=None, help="Named configuration profile to use.")
 @click.option(
     "--continue",
     "-c",
@@ -97,16 +93,11 @@ def _resolve_startup_thread_id(
 @click.pass_context
 def cli(
     ctx: click.Context,
-    profile: str | None,
     continue_last: bool,
     resume: str | None,
 ) -> None:
     """DeepAgents-Hermes (`dhermes`) interactive CLI and management interface."""
-    try:
-        paths = resolve_paths(profile=profile)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
-    ctx.obj = CliContext(profile=profile, paths=paths)
+    ctx.obj = CliContext(paths=resolve_paths())
     if ctx.invoked_subcommand is None:
         ctx.invoke(chat, continue_last=continue_last, resume=resume)
 
@@ -135,7 +126,6 @@ def cli(
     default=None,
     help="Resume a specific conversation by thread ID or prefix.",
 )
-@click.option("--personality", "-p", default=None, help="Active assistant personality.")
 @click.option("--yolo", is_flag=True, default=False, help="Auto-approve dangerous commands.")
 @click.pass_context
 def chat(
@@ -145,7 +135,6 @@ def chat(
     thread_id: str | None,
     continue_last: bool,
     resume: str | None,
-    personality: str | None,
     yolo: bool,
 ) -> None:
     """Start an interactive Hermes REPL session."""
@@ -166,7 +155,6 @@ def chat(
             paths,
             workspace or Path.cwd(),
             thread_id=resolved_thread,
-            personality=personality,
             approval_mode_override=approval_override,
         )
     )
@@ -179,7 +167,6 @@ async def _run_oneshot(
     workspace: Path,
     model: str | None,
     thread_id: str | None,
-    personality: str | None,
     yolo: bool,
 ) -> None:
     paths = get_cli_context(ctx).paths
@@ -188,7 +175,6 @@ async def _run_oneshot(
     setup_logging(paths)
     paths.ensure_dirs()
 
-    cron_store = CronStore(paths.cron_jobs_file, paths.cron_outputs_dir)
     approval_override: Literal["auto_allow"] | None = "auto_allow" if yolo else None
     active_thread = thread_id or f"thread-{uuid.uuid4().hex[:12]}"
     streamed = False
@@ -232,11 +218,9 @@ async def _run_oneshot(
             paths,
             workspace,
             checkpointer,
-            cron_store=cron_store,
             source="cli",
             approval_mode_override=approval_override,
             extra_tools=mcp_tools,
-            personality=personality,
         )
         try:
             await runtime.run_turn(active_thread, prompt, on_event=_on_event)
@@ -255,7 +239,6 @@ async def _run_oneshot(
 )
 @click.option("--model", "-m", default=None, help="Override chat model specification.")
 @click.option("--thread-id", "-t", default=None, help="Thread ID to run against.")
-@click.option("--personality", "-p", default=None, help="Active assistant personality.")
 @click.option("--yolo", is_flag=True, default=False, help="Auto-approve dangerous commands.")
 @click.pass_context
 def run_command(
@@ -264,7 +247,6 @@ def run_command(
     workspace: Path | None,
     model: str | None,
     thread_id: str | None,
-    personality: str | None,
     yolo: bool,
 ) -> None:
     """Execute a single non-interactive prompt and print the response."""
@@ -275,14 +257,13 @@ def run_command(
             workspace=workspace or Path.cwd(),
             model=model,
             thread_id=thread_id,
-            personality=personality,
             yolo=yolo,
         )
     )
 
 
 @cli.command("web")
-@click.option("--host", default="0.0.0.0", show_default=True, help="Bind host for the Web UI.")
+@click.option("--host", default="127.0.0.1", show_default=True, help="Bind host for the Web UI.")
 @click.option("--port", default=8765, type=int, show_default=True, help="Bind port for the Web UI.")
 @click.option(
     "--workspace",
@@ -293,18 +274,26 @@ def run_command(
 )
 @click.pass_context
 def web_command(ctx: click.Context, host: str, port: int, workspace: Path | None) -> None:
-    """Start the zero-build Web Workbench & Gateway (`dhermes web`)."""
-    start_cmd = gateway_group.commands["start"]
-    ctx.invoke(start_cmd, host=host, port=port, workspace=workspace)
+    """Start the lightweight Web Workbench (`dhermes web`)."""
+    paths = get_cli_context(ctx).paths
+    apply_env_secrets(paths)
+    config = load_config(paths)
+    setup_logging(paths)
+    asyncio.run(
+        serve_web_workbench(
+            config,
+            paths,
+            workspace or Path.cwd(),
+            host=host,
+            port=port,
+        )
+    )
 
 
-cli.add_command(profile_group)
 cli.add_command(config_group)
 cli.add_command(tools_group)
 cli.add_command(skills_group)
 cli.add_command(sessions_group)
-cli.add_command(cron_group)
-cli.add_command(gateway_group)
 
 
 def main() -> None:

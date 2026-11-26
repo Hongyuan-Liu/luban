@@ -53,13 +53,11 @@ class AgentSessionRuntime:
         *,
         model_override: BaseChatModel | None = None,
         session_archive: SessionArchive | None = None,
-        cron_store: Any | None = None,
         source: str = "cli",
         approval_mode_override: Literal["prompt", "auto_allow", "deny_dangerous"] | None = None,
         enabled_toolsets: Sequence[str] | None = None,
         read_only_backend: bool = False,
         extra_tools: Sequence[BaseTool] = (),
-        personality: str | None = None,
     ) -> None:
         self.config = config
         self.paths = paths
@@ -70,22 +68,19 @@ class AgentSessionRuntime:
             session_archive if session_archive is not None else SessionArchive(paths.archive_db)
         )
         self._model_override = model_override
-        self._cron_store = cron_store
         self._source = source
         self._approval_mode_override = approval_mode_override
         self._enabled_toolsets = tuple(enabled_toolsets) if enabled_toolsets is not None else None
         self._read_only_backend = read_only_backend
         self._extra_tools = tuple(extra_tools)
-        self._personality = personality
         self._last_undone_prompts: dict[str, str] = {}
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
-        self.bundle: HermesAgentBundle = self._build_bundle(config, model_override, personality)
+        self.bundle: HermesAgentBundle = self._build_bundle(config, model_override)
 
     def _build_bundle(
         self,
         config: HermesConfig,
         model_override: BaseChatModel | None,
-        personality: str | None,
         *,
         previous_bundle: HermesAgentBundle | None = None,
     ) -> HermesAgentBundle:
@@ -96,13 +91,11 @@ class AgentSessionRuntime:
             checkpointer=self.checkpointer,
             model=model_override,
             session_archive=self.session_archive,
-            cron_store=self._cron_store,
             enabled_toolsets=self._enabled_toolsets,
             extra_tools=self._extra_tools,
             approval_mode_override=self._approval_mode_override,
             read_only_backend=self._read_only_backend,
             source=self._source,
-            personality=personality,
         )
         if previous_bundle is not None:
             # Preserve runtime session/permanent approvals across mid-session bundle rebuilds.
@@ -125,12 +118,6 @@ class AgentSessionRuntime:
                 or self.config.model.primary
             )
         return self.config.model.primary
-
-    def current_personality_name(self) -> str | None:
-        """Return the active personality name if configured."""
-        return (
-            self._personality if self._personality is not None else self.config.context.personality
-        )
 
     def close(self) -> None:
         """Cancel active tasks and close any internally owned `SessionArchive`."""
@@ -210,36 +197,12 @@ class AgentSessionRuntime:
         new_bundle = self._build_bundle(
             new_cfg,
             None,
-            self._personality,
             previous_bundle=self.bundle,
         )
         self.config = new_cfg
         self._model_override = None
         self.bundle = new_bundle
         return normalized
-
-    def switch_personality(self, name: str) -> str:
-        """Update active personality and rebuild the agent bundle for subsequent sessions."""
-        cleaned = name.strip()
-        resolved: str | None = (
-            None if cleaned.lower() in {"", "none", "default", "neutral"} else cleaned
-        )
-        new_cfg = self.config.model_copy(
-            update={"context": self.config.context.model_copy(update={"personality": resolved})}
-        )
-        new_bundle = self._build_bundle(
-            new_cfg,
-            self._model_override,
-            resolved,
-            previous_bundle=self.bundle,
-        )
-        self.config = new_cfg
-        self._personality = resolved
-        self.bundle = new_bundle
-        label = resolved if resolved is not None else "默认（中性）"
-        return (
-            f"已切换人格为：{label}。当前会话保持原有冻结前缀缓存不变；执行 /new 开启新会话后生效。"
-        )
 
     async def handle_slash_command(self, thread_id: str, raw_input: str) -> SlashCommandResult:
         """Parse and execute a slash command against this runtime."""

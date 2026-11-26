@@ -28,17 +28,6 @@ logger = logging.getLogger(__name__)
 
 _HERMES_MD_NAMES: tuple[str, ...] = (".hermes.md", "HERMES.md")
 _AGENTS_MD_NAMES: tuple[str, ...] = ("AGENTS.md", "agents.md")
-_NEUTRAL_PERSONALITIES = frozenset({"", "none", "default", "neutral"})
-
-BUILTIN_PERSONALITIES: dict[str, str] = {
-    "concise": "Be concise, direct, and technical. Lead with answers and omit filler.",
-    "pirate": "Adopt a lively pirate persona ('Ahoy!') while keeping all technical output accurate.",
-    "teacher": "Explain concepts step by step with clear examples and patient pedagogical clarity.",
-    "reviewer": "Act as a rigorous senior engineer focused on correctness, edge cases, and risks.",
-    "researcher": "Be analytical, evidence-driven, and explicit about assumptions and trade-offs.",
-    "kawaii": "Use a warm, upbeat, encouraging tone while keeping code and facts accurate.",
-    "shakespeare": "Speak with subtle Shakespearean flair while keeping technical details clear.",
-}
 
 
 class HermesContextState(AgentState):
@@ -111,7 +100,7 @@ def _scan_context_text(
 
 
 class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, ResponseT]):
-    """Load `SOUL.md`, personality, `.hermes.md`, and `AGENTS.md` once and freeze for cache."""
+    """Load `SOUL.md`, `.hermes.md`, and `AGENTS.md` once and freeze for cache."""
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
     state_schema = HermesContextState
@@ -121,13 +110,11 @@ class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, Resp
         paths: HermesPaths,
         workspace_dir: Path,
         *,
-        personality: str | None = None,
         max_file_chars: int = 20000,
         scanner: ThreatScanner | None = None,
     ) -> None:
         self._paths = paths
         self._workspace_dir = Path(workspace_dir)
-        self._personality = personality
         self._max_file_chars = max_file_chars
         self._scanner = scanner or ThreatScanner()
 
@@ -172,41 +159,6 @@ class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, Resp
                     )
         return None
 
-    def _load_personality_section(self) -> str | None:
-        if not self._personality:
-            return None
-        raw_name = self._personality.strip()
-        key = raw_name.lower()
-        if key in _NEUTRAL_PERSONALITIES:
-            return None
-
-        persona_text: str | None = BUILTIN_PERSONALITIES.get(key)
-        if (
-            persona_text is None
-            and "/" not in raw_name
-            and "\\" not in raw_name
-            and ".." not in raw_name
-        ):
-            personalities_dir = self._paths.home / "personalities"
-            candidate = personalities_dir / f"{key}.md"
-            if candidate.is_file() and candidate.resolve().is_relative_to(
-                personalities_dir.resolve()
-            ):
-                try:
-                    persona_text = _strip_bom_and_frontmatter(
-                        candidate.read_text(encoding="utf-8"), strip_frontmatter=False
-                    )
-                except (OSError, UnicodeDecodeError) as exc:
-                    logger.debug("Could not read personality file %s: %s", candidate, exc)
-
-        if not persona_text:
-            persona_text = f"Adopt the {raw_name!r} personality and tone."
-
-        scanned = _scan_context_text(
-            persona_text, label=f"personality:{raw_name}", scanner=self._scanner
-        )
-        return f"## Personality ({raw_name})\n\n{scanned}"
-
     def _build_frozen_context(self) -> str:
         sections: list[str] = []
 
@@ -214,9 +166,6 @@ class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, Resp
             self._paths.soul_file, label="SOUL.md", strip_frontmatter=False
         ):
             sections.append(soul_section)
-
-        if personality_section := self._load_personality_section():
-            sections.append(personality_section)
 
         search_dirs = _search_dirs_within_git_boundary(self._workspace_dir)
         if hermes_section := self._load_nearest_section(

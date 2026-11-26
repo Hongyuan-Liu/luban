@@ -357,7 +357,7 @@ def test_runtime_skill_slash_command_pins_and_runs(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_runtime_streaming_commands_model_personality_read_only_and_cancel(
+def test_runtime_streaming_commands_model_read_only_and_cancel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths, ws = _make_env(tmp_path)
@@ -367,9 +367,9 @@ def test_runtime_streaming_commands_model_personality_read_only_and_cancel(
                 content="Checking ",
                 tool_calls=[
                     {
-                        "id": "td1",
-                        "name": "todo",
-                        "args": {"action": "add", "content": "Inspect runtime"},
+                        "id": "m1",
+                        "name": "memory",
+                        "args": {"action": "add", "target": "user", "content": "Inspect runtime"},
                     }
                 ],
                 usage_metadata={"input_tokens": 12, "output_tokens": 5, "total_tokens": 17},
@@ -378,7 +378,7 @@ def test_runtime_streaming_commands_model_personality_read_only_and_cancel(
                 content="All ready!",
                 usage_metadata={"input_tokens": 20, "output_tokens": 8, "total_tokens": 28},
             ),
-            AIMessage(content="Pirate ahoy!"),
+            AIMessage(content="Fresh thread reply!"),
         ]
     )
     switched_llm = ScriptedFakeChatModel(
@@ -412,8 +412,8 @@ def test_runtime_streaming_commands_model_personality_read_only_and_cancel(
                 assert turn1.final_text == "All ready!"
                 deltas = [e.text for e in events if isinstance(e, TextDelta)]
                 assert "".join(deltas) == "Checking All ready!"
-                assert any(isinstance(e, ToolCallStart) and e.name == "todo" for e in events)
-                assert any(isinstance(e, ToolCallResult) and e.name == "todo" for e in events)
+                assert any(isinstance(e, ToolCallStart) and e.name == "memory" for e in events)
+                assert any(isinstance(e, ToolCallResult) and e.name == "memory" for e in events)
 
                 usage_res = await runtime.handle_slash_command("t1", "/usage")
                 assert usage_res.handled and "32" in usage_res.output
@@ -425,16 +425,13 @@ def test_runtime_streaming_commands_model_personality_read_only_and_cancel(
                     and "/undo" in help_res.output
                 )
 
-                pers_res = await runtime.handle_slash_command("t1", "/personality pirate")
-                assert pers_res.handled and "pirate" in pers_res.output.lower()
-
                 new_res = await runtime.handle_slash_command("t1", "/new")
                 assert new_res.handled and new_res.new_thread_id and new_res.new_thread_id != "t1"
                 old_session = archive.get_active_session_for_thread("t1")
                 assert old_session is None  # ended with user_reset
 
-                await runtime.run_turn(new_res.new_thread_id, "ahoy?")
-                assert "pirate" in str(streaming_llm.recorded_calls[-1][0].content).lower()
+                await runtime.run_turn(new_res.new_thread_id, "fresh?")
+                assert "Inspect runtime" in str(streaming_llm.recorded_calls[-1][0].content)
 
                 model_res = await runtime.handle_slash_command("t1", "/model openai:gpt-4o-mini")
                 assert model_res.handled and "gpt-4o-mini" in model_res.output

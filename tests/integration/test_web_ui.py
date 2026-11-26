@@ -1,4 +1,4 @@
-"""Integration tests for the zero-build Web Workbench UI and inspection/management endpoints."""
+"""Integration tests for the lightweight Web Workbench UI, chat API, and Provider manager."""
 
 from __future__ import annotations
 
@@ -10,17 +10,17 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 from deepagents_hermes.config import HermesConfig, resolve_paths
-from deepagents_hermes.cron import CronStore
-from deepagents_hermes.gateway import SessionRouter, build_gateway_runtimes, create_http_app
+from deepagents_hermes.gateway import create_web_app
+from deepagents_hermes.runtime import AgentSessionRuntime
 from deepagents_hermes.storage import SessionArchive, open_checkpointer
 from tests.conftest import ScriptedFakeChatModel
 
 
-def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
+def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify SPA/static assets, inspector & CRUD APIs, Bearer auth, FTS5, and `/personality` guard."""
+    """Verify SPA/static assets, chat, Memory/Skills CRUD, Bearer auth, and Provider hot-reload."""
     monkeypatch.delenv("ALL_PROXY", raising=False)
     monkeypatch.delenv("all_proxy", raising=False)
     monkeypatch.delenv("WEB_TEST_MODEL_KEY", raising=False)
@@ -53,29 +53,18 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
 
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             archive = SessionArchive(paths.archive_db)
-            cron_store = CronStore(paths.cron_jobs_file, paths.cron_outputs_dir)
-            cron_store.create_job("daily-digest", "0 9 * * *", "summarize updates")
-            runtimes = build_gateway_runtimes(
+            runtime = AgentSessionRuntime(
                 HermesConfig(),
                 paths,
                 ws,
                 checkpointer,
                 model_override=fake_llm,
                 session_archive=archive,
-                cron_store=cron_store,
+                source="web",
+                approval_mode_override="deny_dangerous",
             )
             try:
-                router = SessionRouter(
-                    paths.gateway_routes_file,
-                    runtimes.runtime,
-                    webhook_runtime=runtimes.webhook_runtime,
-                )
-                app = create_http_app(
-                    router,
-                    archive,
-                    bearer_token="web-secret",
-                    cron_store=cron_store,
-                )
+                app = create_web_app(runtime, archive, bearer_token="web-secret")
                 client = TestClient(app)
 
                 # 1. HTML SPA and static assets load without auth; traversal is blocked
@@ -86,29 +75,15 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                 assert client.get("/static/markdown.js").status_code == 200
                 assert client.get("/static/app.js").status_code == 200
                 assert client.get("/static/..%2Fweb_ui.py").status_code == 404
+                assert client.get("/health").status_code == 200
 
-                # 2. Protected inspector & CRUD routes reject missing token
+                # 2. Protected routes reject missing token
                 assert client.get("/v1/status").status_code == 401
                 assert client.get("/v1/model").status_code == 401
                 assert client.put("/v1/model", json={"primary": "openai:gpt-4o"}).status_code == 401
                 assert client.get("/v1/memory").status_code == 401
-                assert (
-                    client.post("/v1/memory", json={"target": "memory", "content": "x"}).status_code
-                    == 401
-                )
                 assert client.get("/v1/skills").status_code == 401
-                assert (
-                    client.post("/v1/skills", json={"name": "s1", "content": "x"}).status_code
-                    == 401
-                )
-                assert client.get("/v1/cron").status_code == 401
-                assert (
-                    client.post(
-                        "/v1/cron",
-                        json={"name": "j", "schedule": "0 * * * *", "prompt": "hi"},
-                    ).status_code
-                    == 401
-                )
+                assert client.get("/v1/providers").status_code == 401
 
                 headers = {"Authorization": "Bearer web-secret"}
 
@@ -119,19 +94,9 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                     json={"chat_id": "web-1", "text": "Track nebular-beacon-42 in memory"},
                 )
                 assert chat_res.status_code == 200
-                assert "nebular-beacon-42" in chat_res.json()["reply"]
+                assert "nebular-beacon-42" in chat_res.json()["text"]
 
-                # 4. Multiline /personality is rejected (re.DOTALL guard)
-                evil_res = client.post(
-                    "/v1/chat",
-                    headers=headers,
-                    json={"chat_id": "web-1", "text": "/personality evil\npayload"},
-                )
-                assert evil_res.status_code == 200
-                assert "已禁用" in evil_res.json()["reply"]
-                assert runtimes.runtime.config.context.personality is None
-
-                # 5. Status & Memory CRUD (add / replace / delete)
+                # 4. Status & Memory CRUD (add / replace / delete)
                 st = client.get("/v1/status", headers=headers)
                 assert st.status_code == 200
                 assert st.json()["approval_mode"] == "deny_dangerous"
@@ -170,7 +135,7 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                 assert removed.status_code == 200
                 assert "Always run pytest -q -W error" not in removed.json()["memory"]["entries"]
 
-                # 6. Skills list / detail / create / edit / delete & builtin delete guard
+                # 5. Skills list / detail / create / edit / delete & builtin delete guard
                 skills = client.get("/v1/skills", headers=headers)
                 assert skills.status_code == 200
                 assert any(s["name"] == "skill-creator" for s in skills.json()["skills"])
@@ -195,7 +160,7 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                 deleted_sk = client.delete("/v1/skills/web-demo", headers=headers)
                 assert deleted_sk.status_code == 200
 
-                # 7. Sessions FTS5 Search & Transcript
+                # 6. Sessions FTS5 Search & Transcript
                 search = client.get("/v1/sessions/search?q=nebular-beacon-42", headers=headers)
                 assert search.status_code == 200
                 hits = search.json()["hits"]
@@ -206,35 +171,7 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                 assert tx.status_code == 200
                 assert any("nebular-beacon-42" in m["content"] for m in tx.json()["messages"])
 
-                # 8. Cron CRUD (list / create / toggle / delete)
-                cron = client.get("/v1/cron", headers=headers)
-                assert cron.status_code == 200
-                assert any(j["name"] == "daily-digest" for j in cron.json()["jobs"])
-
-                created_job = client.post(
-                    "/v1/cron",
-                    headers=headers,
-                    json={
-                        "name": "hourly-ping",
-                        "schedule": "0 * * * *",
-                        "prompt": "Check system status",
-                    },
-                )
-                assert created_job.status_code == 200
-                job_id = created_job.json()["job"]["id"]
-
-                toggled = client.patch(
-                    f"/v1/cron/{job_id}",
-                    headers=headers,
-                    json={"enabled": False},
-                )
-                assert toggled.status_code == 200
-                assert toggled.json()["job"]["enabled"] is False
-
-                deleted_job = client.delete(f"/v1/cron/{job_id}", headers=headers)
-                assert deleted_job.status_code == 200
-
-                # 9. Model config GET / PUT (hot-reload + config.yaml + 0600 .env without secret leak)
+                # 7. Model config GET / PUT (hot-reload + config.yaml + 0600 .env without secret leak)
                 m_get = client.get("/v1/model", headers=headers)
                 assert m_get.status_code == 200
                 assert m_get.json()["primary"] == "openai:gpt-4o"
@@ -277,11 +214,9 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                     encoding="utf-8"
                 )
                 assert (paths.env_file.stat().st_mode & 0o777) == 0o600
-                assert runtimes.runtime.config.model.primary == "openai:gpt-4o-mini"
-                assert runtimes.webhook_runtime.config.model.primary == "openai:gpt-4o-mini"
+                assert runtime.config.model.primary == "openai:gpt-4o-mini"
 
-                # 10. Cherry Studio-style Providers CRUD + Activate
-                assert client.get("/v1/providers").status_code == 401
+                # 8. Cherry Studio-style Providers CRUD + Activate
                 p_list = client.get("/v1/providers", headers=headers)
                 assert p_list.status_code == 200
                 assert any(p["id"] == "mimo" for p in p_list.json()["providers"])
@@ -309,13 +244,13 @@ def test_web_ui_and_inspector_endpoints_with_auth_and_multiline_guard(
                 )
                 assert p_activated.status_code == 200
                 assert p_activated.json()["active"]["primary"] == "openai:proxy-pro"
-                assert runtimes.runtime.config.model.primary == "openai:proxy-pro"
+                assert runtime.config.model.primary == "openai:proxy-pro"
 
                 # Builtin provider delete is rejected; custom provider delete succeeds
                 assert client.delete("/v1/providers/mimo", headers=headers).status_code == 400
                 assert client.delete(f"/v1/providers/{pid}", headers=headers).status_code == 200
             finally:
-                runtimes.close()
+                runtime.close()
                 archive.close()
 
     asyncio.run(_run())

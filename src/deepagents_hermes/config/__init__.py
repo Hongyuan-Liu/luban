@@ -1,4 +1,4 @@
-"""Configuration, profile path resolution, and logging public exports."""
+"""Configuration, path resolution, and logging public exports."""
 
 from deepagents_hermes.config.loader import (
     get_config_value,
@@ -17,20 +17,13 @@ from deepagents_hermes.config.logging import (
 from deepagents_hermes.config.paths import (
     DEFAULT_HOME_DIR,
     ENV_HOME_VAR,
-    PROFILE_NAME_RE,
     HermesPaths,
-    create_profile,
-    delete_profile,
-    list_profiles,
     resolve_paths,
-    validate_profile_name,
 )
 from deepagents_hermes.config.schema import (
     ContextConfig,
-    CronConfig,
     GatewayConfig,
     HermesConfig,
-    LearningConfig,
     MCPServerConfig,
     MemoryConfig,
     ModelConfig,
@@ -42,13 +35,10 @@ from deepagents_hermes.config.schema import (
 __all__ = [
     "DEFAULT_HOME_DIR",
     "ENV_HOME_VAR",
-    "PROFILE_NAME_RE",
     "ContextConfig",
-    "CronConfig",
     "GatewayConfig",
     "HermesConfig",
     "HermesPaths",
-    "LearningConfig",
     "MCPServerConfig",
     "MemoryConfig",
     "ModelConfig",
@@ -57,10 +47,7 @@ __all__ = [
     "SecurityConfig",
     "SkillsConfig",
     "ToolsetsConfig",
-    "create_profile",
-    "delete_profile",
     "get_config_value",
-    "list_profiles",
     "load_config",
     "load_env_secrets",
     "redact_secrets",
@@ -69,5 +56,4 @@ __all__ = [
     "set_config_value",
     "set_env_secret",
     "setup_logging",
-    "validate_profile_name",
 ]

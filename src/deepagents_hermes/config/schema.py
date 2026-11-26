@@ -24,7 +24,6 @@ class ContextConfig(BaseModel):
 
     max_file_chars: int = 20000
     auto_compact_threshold: float = 0.5
-    personality: str | None = None
 
 
 class MemoryConfig(BaseModel):
@@ -43,14 +42,6 @@ class SkillsConfig(BaseModel):
     guard_agent_created: bool = True
 
 
-class LearningConfig(BaseModel):
-    """Learning nudge threshold settings."""
-
-    nudge_min_tool_calls: int = 5
-    nudge_interval_turns: int = 3
-    enabled: bool = True
-
-
 class SecurityConfig(BaseModel):
     """Dangerous command approval policy configuration."""
 
@@ -62,26 +53,16 @@ class SecurityConfig(BaseModel):
 class ToolsetsConfig(BaseModel):
     """Enabled toolsets and subagent delegation toggle for the main agent."""
 
-    enabled: list[str] = Field(default_factory=lambda: ["core", "learning", "automation"])
+    enabled: list[str] = Field(default_factory=lambda: ["learning"])
     subagents_enabled: bool = True
 
 
-class CronConfig(BaseModel):
-    """Cron scheduler configuration."""
-
-    enabled: bool = True
-    tick_seconds: int = 60
-    default_delivery_target: str = "local"
-
-
 class GatewayConfig(BaseModel):
-    """Lightweight gateway HTTP and adapter configuration."""
+    """Lightweight local Web Workbench server configuration."""
 
     host: str = "127.0.0.1"
     port: int = 8765
     bearer_token_env: str = "DEEPAGENTS_HERMES_GATEWAY_TOKEN"
-    telegram_token_env: str = "TELEGRAM_BOT_TOKEN"
-    telegram_enabled: bool = False
 
 
 class MCPServerConfig(BaseModel):
@@ -103,10 +84,8 @@ class HermesConfig(BaseModel):
     context: ContextConfig = Field(default_factory=ContextConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
-    learning: LearningConfig = Field(default_factory=LearningConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     toolsets: ToolsetsConfig = Field(default_factory=ToolsetsConfig)
-    cron: CronConfig = Field(default_factory=CronConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
     shell_timeout: int = 120

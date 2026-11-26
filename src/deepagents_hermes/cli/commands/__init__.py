@@ -23,9 +23,8 @@ from deepagents_hermes.tools import MCPLoader
 
 @dataclass(slots=True)
 class CliContext:
-    """Resolved profile selection and filesystem paths for CLI invocations."""
+    """Resolved filesystem paths for CLI invocations."""
 
-    profile: str | None
     paths: HermesPaths
 
 
@@ -34,7 +33,7 @@ def get_cli_context(ctx: click.Context) -> CliContext:
     obj = ctx.obj
     if isinstance(obj, CliContext):
         return obj
-    return CliContext(profile=None, paths=resolve_paths())
+    return CliContext(paths=resolve_paths())
 
 
 def apply_env_secrets(paths: HermesPaths) -> dict[str, str]:
@@ -63,11 +62,7 @@ async def open_mcp_tools(
 ) -> AsyncIterator[list[BaseTool]]:
     """Load MCP tools when `mcp_servers` is configured and `mcp` or `full` is enabled."""
     enabled = set(config.toolsets.enabled)
-    if (
-        config.mcp_servers
-        and ("mcp" in enabled or "full" in enabled)
-        and "webhook_safe" not in enabled
-    ):
+    if config.mcp_servers and ("mcp" in enabled or "full" in enabled):
         async with loader_cls(config.mcp_servers) as mcp_loader:
             yield list(await mcp_loader.load_tools())
             return

@@ -27,7 +27,6 @@ from deepagents_hermes.agent import (
 from deepagents_hermes.config import (
     ContextConfig,
     HermesConfig,
-    LearningConfig,
     ModelConfig,
     SecurityConfig,
     SkillsConfig,
@@ -75,7 +74,6 @@ def test_e2e_frozen_prompt_cache_and_next_session_memory_refresh(tmp_path: Path)
                 workspace_dir=ws,
                 checkpointer=checkpointer,
                 model=fake_llm,
-                personality="concise",
             )
             try:
                 assert isinstance(bundle, HermesAgentBundle)
@@ -301,34 +299,16 @@ def test_e2e_hitl_dangerous_execute_interrupt_and_resume(tmp_path: Path) -> None
     assert "denied" in str(tool_msgs[0].content).lower()
 
 
-def test_e2e_session_archive_recall_and_learning_nudge(tmp_path: Path) -> None:
+def test_e2e_session_archive_recall(tmp_path: Path) -> None:
     paths = resolve_paths(base_dir=tmp_path / "home")
     paths.ensure_dirs()
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    cfg = HermesConfig(
-        learning=LearningConfig(nudge_min_tool_calls=2, nudge_interval_turns=1, enabled=True)
-    )
+    cfg = HermesConfig()
     fake_llm = ScriptedFakeChatModel(
         responses=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "id": "td1",
-                        "name": "todo",
-                        "args": {"action": "add", "content": "Inspect quantum-pickle part 1"},
-                    },
-                    {
-                        "id": "td2",
-                        "name": "todo",
-                        "args": {"action": "add", "content": "Inspect quantum-pickle part 2"},
-                    },
-                ],
-            ),
             AIMessage(content="Finished quantum-pickle analysis."),
-            AIMessage(content="No further updates needed."),
             AIMessage(
                 content="",
                 tool_calls=[
@@ -360,29 +340,18 @@ def test_e2e_session_archive_recall_and_learning_nudge(tmp_path: Path) -> None:
                     {"messages": [HumanMessage(content="Investigate quantum-pickle")]},
                     config={"configurable": {"thread_id": "s1"}},
                 )
-                await bundle.graph.ainvoke(
-                    {"messages": [HumanMessage(content="Anything else?")]},
-                    config={"configurable": {"thread_id": "s1"}},
-                )
                 s2_res = await bundle.graph.ainvoke(
                     {"messages": [HumanMessage(content="What did we learn about quantum-pickle?")]},
                     config={"configurable": {"thread_id": "s2"}},
                 )
                 tool_msgs = [m for m in s2_res["messages"] if isinstance(m, ToolMessage)]
                 search_tool_result = "\n".join(str(m.content) for m in tool_msgs)
-
-                # Verify transient nudge was NOT persisted into SessionArchive
-                hits = bundle.session_archive.search_discover("Learning Check")
-                assert hits == []
             finally:
                 bundle.session_archive.close()
 
     asyncio.run(_run())
 
-    assert len(fake_llm.recorded_calls) == 5
-    next_turn_call = fake_llm.recorded_calls[2]
-    assert fake_llm.recorded_calls[0][0].content == next_turn_call[0].content
-    assert any("learning_nudge" in str(m.additional_kwargs) for m in next_turn_call)
+    assert len(fake_llm.recorded_calls) == 3
     assert "quantum-pickle" in search_tool_result
 
 
@@ -462,9 +431,10 @@ def test_e2e_read_only_backend_omits_execute_and_enforces_permissions(tmp_path: 
     assert not (ws / "blocked.txt").exists()
     assert not paths.memory_file.exists()
 
+    assert "write_file" not in ro_llm.bound_tool_names
     ro_tool_msgs = [m for m in ro_res["messages"] if isinstance(m, ToolMessage)]
     rw_tool_msgs = [m for m in rw_res["messages"] if isinstance(m, ToolMessage)]
-    assert "permission denied" in str(ro_tool_msgs[0].content).lower()
+    assert "not a valid tool" in str(ro_tool_msgs[0].content).lower()
     assert "permission denied" in str(rw_tool_msgs[0].content).lower()
 
     # Direct verification of build_hermes_backend permissions & routing
@@ -561,7 +531,7 @@ def test_agent_models_fallbacks_and_subagents(
 
     # Verify build_default_subagents isolated & fork modes
     cfg_web = HermesConfig()
-    cfg_web.toolsets.enabled = ["core", "learning", "web"]
+    cfg_web.toolsets.enabled = ["learning", "web"]
     store = CuratedMemoryStore(paths.memories_dir)
     sm = SkillManager(paths.skills_dir)
     archive = SessionArchive(paths.archive_db)

@@ -15,7 +15,6 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool, tool
 
 from deepagents_hermes.cli.app import cli, main
-from deepagents_hermes.cli.commands.gateway_cmd import start_gateway_host
 from deepagents_hermes.cli.repl import run_repl
 from deepagents_hermes.config import (
     HermesConfig,
@@ -86,15 +85,6 @@ def test_cli_profile_config_tools_skills_sessions_and_cron_subcommands(tmp_path:
     get_region = runner.invoke(cli, ["config", "get", "mcp_servers.demo.headers.X-Region"], env=env)
     assert get_region.exit_code == 0 and "us-east" in get_region.output
 
-    assert (
-        runner.invoke(cli, ["profile", "create", "study", "--clone", "default"], env=env).exit_code
-        == 0
-    )
-    list_prof = runner.invoke(cli, ["profile", "list"], env=env)
-    assert list_prof.exit_code == 0 and "study" in list_prof.output
-    assert runner.invoke(cli, ["profile", "delete", "study"], env=env).exit_code == 0
-    assert "study" not in runner.invoke(cli, ["profile", "list"], env=env).output
-
     tools_res = runner.invoke(cli, ["tools", "list"], env=env)
     assert tools_res.exit_code == 0
     assert "memory" in tools_res.output and "session_search" in tools_res.output
@@ -133,21 +123,6 @@ def test_cli_profile_config_tools_skills_sessions_and_cron_subcommands(tmp_path:
     assert sess_search.exit_code == 0 and "sess-cli-1" in sess_search.output
     sess_show = runner.invoke(cli, ["sessions", "show", "sess-cli-1"], env=env)
     assert sess_show.exit_code == 0 and "temporal pathways" in sess_show.output
-
-    add_res = runner.invoke(
-        cli,
-        ["cron", "add", "--name", "ping", "--schedule", "0 9 * * *", "--prompt", "hi"],
-        env=env,
-    )
-    assert add_res.exit_code == 0
-    cron_list = runner.invoke(cli, ["cron", "list"], env=env)
-    assert cron_list.exit_code == 0 and "ping" in cron_list.output
-
-    # Extract job ID and remove it.
-    job_id = next(tok for tok in cron_list.output.split() if tok.startswith("cron-"))
-    rm_res = runner.invoke(cli, ["cron", "remove", job_id], env=env)
-    assert rm_res.exit_code == 0
-    assert "ping" not in runner.invoke(cli, ["cron", "list"], env=env).output
 
 
 def test_cli_repl_slash_command_and_hitl_approval_prompt(tmp_path: Path) -> None:
@@ -302,7 +277,7 @@ def test_cli_run_oneshot_loads_env_secrets_without_overwriting_existing(
         assert "from_dotenv" not in paths.config_file.read_text(encoding="utf-8")
 
 
-def test_cli_bare_invocation_routes_to_chat_and_gateway_start_wiring(
+def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
@@ -320,73 +295,29 @@ def test_cli_bare_invocation_routes_to_chat_and_gateway_start_wiring(
 
     monkeypatch.setattr("deepagents_hermes.cli.app.run_repl", fake_run_repl)
 
-    res = runner.invoke(cli, ["--profile", "work"], env={"DEEPAGENTS_HERMES_HOME": str(home)})
+    res = runner.invoke(cli, [], env={"DEEPAGENTS_HERMES_HOME": str(home)})
     assert res.exit_code == 0
-    assert called["paths"].home == home / "profiles" / "work"
+    assert called["paths"].home == home
 
-    # Gateway start wiring test without binding an external port permanently.
-    gw_called: dict[str, Any] = {}
+    web_called: dict[str, Any] = {}
 
-    async def fake_serve_forever(self: Any, *, stop_event: Any = None) -> None:
-        del stop_event
-        gw_called["adapters"] = [a.name for a in self.adapters]
-        gw_called["cron"] = self.cron_scheduler is not None
+    async def fake_serve_web(
+        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+    ) -> None:
+        del config, paths, workspace_dir
+        web_called.update(kwargs)
 
-    monkeypatch.setattr(
-        "deepagents_hermes.gateway.host.GatewayHost.serve_forever", fake_serve_forever
-    )
-    fake_llm = ScriptedFakeChatModel(responses=[AIMessage(content="ok")])
-    monkeypatch.setattr(
-        "deepagents_hermes.agent.factory.create_chat_model", lambda *_a, **_kw: fake_llm
-    )
-
-    gw_res = runner.invoke(
+    monkeypatch.setattr("deepagents_hermes.cli.app.serve_web_workbench", fake_serve_web)
+    web_res = runner.invoke(
         cli,
-        ["gateway", "start", "--port", "0", "--no-cron"],
+        ["web", "--port", "9001"],
         env={"DEEPAGENTS_HERMES_HOME": str(home)},
     )
-    assert gw_res.exit_code == 0
-    assert gw_called["adapters"] == ["http"]
-    assert gw_called["cron"] is False
-
-
-def test_cli_cron_tick_and_run_and_module_entrypoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    runner = CliRunner()
-    home = tmp_path / "home"
-    ws = tmp_path / "ws"
-    ws.mkdir(parents=True, exist_ok=True)
-    env = {"DEEPAGENTS_HERMES_HOME": str(home)}
-
-    add_res = runner.invoke(
-        cli,
-        ["cron", "add", "--name", "manual-job", "--schedule", "0 9 * * *", "--prompt", "run check"],
-        env=env,
-    )
-    assert add_res.exit_code == 0
-    list_res = runner.invoke(cli, ["cron", "list"], env=env)
-    job_id = next(tok for tok in list_res.output.split() if tok.startswith("cron-"))
-
-    fake_llm = ScriptedFakeChatModel(
-        responses=[
-            AIMessage(content="Cron manual output."),
-            AIMessage(content="Cron tick output."),
-        ]
-    )
-    monkeypatch.setattr(
-        "deepagents_hermes.agent.factory.create_chat_model", lambda *_a, **_kw: fake_llm
-    )
-
-    run_res = runner.invoke(cli, ["cron", "run", job_id, "--workspace", str(ws)], env=env)
-    assert run_res.exit_code == 0
-    assert "Cron manual output." in run_res.output
-
-    tick_res = runner.invoke(cli, ["cron", "tick", "--workspace", str(ws)], env=env)
-    assert tick_res.exit_code == 0
+    assert web_res.exit_code == 0
+    assert web_called["port"] == 9001
 
     help_res = runner.invoke(cli, ["--help"])
-    assert help_res.exit_code == 0 and "chat" in help_res.output and "gateway" in help_res.output
+    assert help_res.exit_code == 0 and "chat" in help_res.output and "web" in help_res.output
     assert callable(main)
 
     proc = subprocess.run(
@@ -431,29 +362,7 @@ def test_cli_repl_invalid_model_slash_command_does_not_crash(
     assert "可用斜杠命令：" in joined
 
 
-def test_cli_cron_add_uses_configured_default_delivery_target(tmp_path: Path) -> None:
-    runner = CliRunner()
-    home = tmp_path / "home"
-    paths = resolve_paths(base_dir=home)
-    paths.ensure_dirs()
-    cfg = HermesConfig()
-    cfg.cron.default_delivery_target = "telegram:555123"
-    save_config(paths, cfg)
-
-    env = {"DEEPAGENTS_HERMES_HOME": str(home)}
-    add_res = runner.invoke(
-        cli,
-        ["cron", "add", "--name", "cfg-job", "--schedule", "0 9 * * *", "--prompt", "hi"],
-        env=env,
-    )
-    assert add_res.exit_code == 0
-    list_res = runner.invoke(cli, ["cron", "list"], env=env)
-    assert "target=telegram:555123" in list_res.output
-
-
-def test_cli_and_gateway_wire_mcp_loader_and_exclude_from_webhook(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     home = tmp_path / "home"
     paths = resolve_paths(base_dir=home)
@@ -483,7 +392,6 @@ def test_cli_and_gateway_wire_mcp_loader_and_exclude_from_webhook(
 
     monkeypatch.setattr("deepagents_hermes.cli.app.MCPLoader", _FakeMCPLoader)
     monkeypatch.setattr("deepagents_hermes.cli.repl.MCPLoader", _FakeMCPLoader)
-    monkeypatch.setattr("deepagents_hermes.cli.commands.gateway_cmd.MCPLoader", _FakeMCPLoader)
 
     # 1. When "mcp" is NOT enabled, MCPLoader must not be called.
     disabled_cfg = HermesConfig(
@@ -504,7 +412,7 @@ def test_cli_and_gateway_wire_mcp_loader_and_exclude_from_webhook(
     assert loader_calls == []
     assert "mcp_ping" not in oneshot_llm_disabled.bound_tool_names
 
-    # 2. When "mcp" IS enabled, oneshot, REPL, and gateway load MCP tools (and exclude from webhook).
+    # 2. When "mcp" IS enabled, oneshot and REPL load MCP tools.
     enabled_cfg = HermesConfig(
         mcp_servers={"demo": MCPServerConfig(transport="stdio", command="echo")}
     )
@@ -539,41 +447,6 @@ def test_cli_and_gateway_wire_mcp_loader_and_exclude_from_webhook(
     )
     assert len(loader_calls) == 2
     assert "mcp_ping" in repl_llm.bound_tool_names
-
-    gw_captured: dict[str, Any] = {}
-
-    async def fake_serve_forever(self: Any, *, stop_event: Any = None) -> None:
-        del stop_event
-        gw_captured["chat_tools"] = {
-            t.name
-            for t in self.router.runtime.bundle.graph.nodes["tools"].bound.tools_by_name.values()
-        }
-        gw_captured["webhook_tools"] = {
-            t.name
-            for t in self.router.webhook_runtime.bundle.graph.nodes[
-                "tools"
-            ].bound.tools_by_name.values()
-        }
-
-    monkeypatch.setattr(
-        "deepagents_hermes.gateway.host.GatewayHost.serve_forever", fake_serve_forever
-    )
-    gw_llm = ScriptedFakeChatModel(responses=[AIMessage(content="gw ok")])
-    monkeypatch.setattr(
-        "deepagents_hermes.agent.factory.create_chat_model", lambda *_a, **_kw: gw_llm
-    )
-    asyncio.run(
-        start_gateway_host(
-            enabled_cfg,
-            paths,
-            ws,
-            port=0,
-            enable_cron=False,
-        )
-    )
-    assert len(loader_calls) == 3
-    assert "mcp_ping" in gw_captured["chat_tools"]
-    assert "mcp_ping" not in gw_captured["webhook_tools"]
 
 
 def test_tui_render_resumed_session_displays_banner_and_recent_messages(tmp_path: Path) -> None:

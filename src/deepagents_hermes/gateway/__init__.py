@@ -1,41 +1,27 @@
-"""Multi-channel gateway host, session router, and channel adapters."""
+"""Lightweight local Web Workbench server, UI, and Provider manager."""
 
-from __future__ import annotations
-
-from deepagents_hermes.gateway.adapters import (
+from deepagents_hermes.gateway.providers import (
+    ProviderEntry,
+    ProviderProtocol,
+    ProviderStore,
+    fetch_remote_models,
+)
+from deepagents_hermes.gateway.server import (
     ChatRequest,
-    HttpWebhookAdapter,
-    LoopbackAdapter,
-    TelegramAdapter,
-    create_http_app,
+    WebSessionManager,
+    create_web_app,
+    serve_web_workbench,
 )
-from deepagents_hermes.gateway.host import GatewayHost
-from deepagents_hermes.gateway.protocol import (
-    ChannelAdapter,
-    IncomingMessage,
-    MessageHandler,
-    OutgoingMessage,
-)
-from deepagents_hermes.gateway.router import (
-    GatewayRuntimes,
-    SessionRouter,
-    WebhookRuntimeNotConfiguredError,
-    build_gateway_runtimes,
-)
+from deepagents_hermes.gateway.web_ui import mount_web_ui
 
 __all__ = [
-    "ChannelAdapter",
     "ChatRequest",
-    "GatewayHost",
-    "GatewayRuntimes",
-    "HttpWebhookAdapter",
-    "IncomingMessage",
-    "LoopbackAdapter",
-    "MessageHandler",
-    "OutgoingMessage",
-    "SessionRouter",
-    "TelegramAdapter",
-    "WebhookRuntimeNotConfiguredError",
-    "build_gateway_runtimes",
-    "create_http_app",
+    "ProviderEntry",
+    "ProviderProtocol",
+    "ProviderStore",
+    "WebSessionManager",
+    "create_web_app",
+    "fetch_remote_models",
+    "mount_web_ui",
+    "serve_web_workbench",
 ]

@@ -20,15 +20,14 @@ from deepagents_hermes.config import (
     save_config,
     set_env_secret,
 )
-from deepagents_hermes.cron import CronStore
 from deepagents_hermes.gateway.providers import (
     ProviderProtocol,
     ProviderStore,
     fetch_remote_models,
     split_model_spec,
 )
-from deepagents_hermes.gateway.router import SessionRouter
 from deepagents_hermes.memory import ENTRY_DELIMITER
+from deepagents_hermes.runtime import AgentSessionRuntime
 from deepagents_hermes.skills import SkillManager
 from deepagents_hermes.storage import SessionArchive
 
@@ -76,26 +75,6 @@ class SkillEditRequest(BaseModel):
     """Payload for `PUT /v1/skills/{name}`."""
 
     content: str = Field(min_length=1)
-
-
-class CronCreateRequest(BaseModel):
-    """Payload for `POST /v1/cron`."""
-
-    name: str = Field(min_length=1)
-    schedule: str = Field(min_length=1)
-    prompt: str = Field(min_length=1)
-    delivery_target: str = "local"
-    enabled: bool = True
-
-
-class CronUpdateRequest(BaseModel):
-    """Payload for `PATCH /v1/cron/{job_id}`."""
-
-    name: str | None = None
-    schedule: str | None = None
-    prompt: str | None = None
-    delivery_target: str | None = None
-    enabled: bool | None = None
 
 
 class ModelUpdateRequest(BaseModel):
@@ -190,9 +169,9 @@ def _read_skill_body(name: str, user_skills_dir: Path) -> tuple[str, str] | None
     return None
 
 
-def _memory_payload(router: SessionRouter) -> dict[str, Any]:
-    paths = router.runtime.paths
-    mem_cfg = router.runtime.config.memory
+def _memory_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    paths = runtime.paths
+    mem_cfg = runtime.config.memory
     memory_entries = _read_memory_file(paths.memory_file)
     user_entries = _read_memory_file(paths.user_file)
     return {
@@ -212,9 +191,9 @@ def _memory_payload(router: SessionRouter) -> dict[str, Any]:
     }
 
 
-def _model_payload(router: SessionRouter) -> dict[str, Any]:
-    paths = router.runtime.paths
-    model_cfg = router.runtime.config.model
+def _model_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    paths = runtime.paths
+    model_cfg = runtime.config.model
     env_secrets = load_env_secrets(paths)
     env_var = model_cfg.api_key_env
     key_configured = bool(env_var and (os.environ.get(env_var) or env_secrets.get(env_var)))
@@ -231,9 +210,9 @@ def _model_payload(router: SessionRouter) -> dict[str, Any]:
     }
 
 
-def _providers_payload(router: SessionRouter, store: ProviderStore) -> dict[str, Any]:
-    paths = router.runtime.paths
-    active_model = router.runtime.config.model
+def _providers_payload(runtime: AgentSessionRuntime, store: ProviderStore) -> dict[str, Any]:
+    paths = runtime.paths
+    active_model = runtime.config.model
     env_secrets = load_env_secrets(paths)
     entries = store.list_providers(active_model)
     matched = store.match_provider(entries, active_model)
@@ -257,29 +236,24 @@ def _providers_payload(router: SessionRouter, store: ProviderStore) -> dict[str,
         "active": {
             "provider_id": active_provider_id,
             "model_id": active_model_id,
-            **_model_payload(router),
+            **_model_payload(runtime),
         },
     }
 
 
 def mount_web_ui(
     app: FastAPI,
-    router: SessionRouter,
+    runtime: AgentSessionRuntime,
     archive: SessionArchive,
     *,
     verify_auth: Callable[..., Any],
-    cron_store: CronStore | None = None,
 ) -> None:
     """Attach the Web Workbench SPA (`GET /`), static assets, and management routes to *app*."""
     index_path = _STATIC_DIR / "index.html"
     auth_dep = [Depends(verify_auth)]
 
-    def _get_cron_store() -> CronStore:
-        paths = router.runtime.paths
-        return cron_store or CronStore(paths.cron_jobs_file, paths.cron_outputs_dir)
-
     def _get_provider_store() -> ProviderStore:
-        return ProviderStore(router.runtime.paths.home / "providers.json")
+        return ProviderStore(runtime.paths.home / "providers.json")
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def web_index() -> HTMLResponse:
@@ -309,31 +283,28 @@ def mount_web_ui(
 
     @app.get("/v1/status", dependencies=auth_dep)
     async def inspector_status() -> dict[str, Any]:
-        cfg = router.runtime.config
+        cfg = runtime.config
         usage = archive.get_usage_totals()
-        skills = _collect_skills(router.runtime.paths.skills_dir)
-        jobs = _get_cron_store().list_jobs()
+        skills = _collect_skills(runtime.paths.skills_dir)
         return {
             "model": cfg.model.primary,
             "fallbacks": list(cfg.model.fallbacks),
             "base_url": cfg.model.base_url,
-            "approval_mode": router.runtime.bundle.approval_policy.approval_mode,
+            "approval_mode": runtime.bundle.approval_policy.approval_mode,
             "enabled_toolsets": list(cfg.toolsets.enabled),
-            "webhook_enabled": router.webhook_runtime is not None,
-            "workspace": str(router.runtime.workspace_dir),
+            "workspace": str(runtime.workspace_dir),
             "memory_enabled": cfg.memory.enabled,
             "skills_count": len(skills),
-            "cron_count": len(jobs),
             "usage": asdict(usage),
         }
 
     @app.get("/v1/model", dependencies=auth_dep)
     async def get_model_config() -> dict[str, Any]:
-        return _model_payload(router)
+        return _model_payload(runtime)
 
     @app.put("/v1/model", dependencies=auth_dep)
     async def update_model_config(req: ModelUpdateRequest) -> dict[str, Any]:
-        paths = router.runtime.paths
+        paths = runtime.paths
         env_var = req.api_key_env.strip() if req.api_key_env else None
         raw_secret = req.api_key_value.strip() if req.api_key_value else None
         if env_var and not _ENV_KEY_RE.match(env_var):
@@ -369,9 +340,7 @@ def mount_web_ui(
             reasoning_effort=req.reasoning_effort.strip() if req.reasoning_effort else None,
         )
         try:
-            applied = router.runtime.update_model_config(new_model_cfg)
-            if router.webhook_runtime is not None:
-                router.webhook_runtime.update_model_config(applied)
+            applied = runtime.update_model_config(new_model_cfg)
         except Exception as exc:
             if raw_secret and env_var:
                 if env_existed and prev_env_val is not None:
@@ -394,11 +363,11 @@ def mount_web_ui(
                 detail=f"模型已热生效，但写入配置文件失败：{exc}",
             ) from exc
 
-        return {"message": f"模型配置已保存并热切换为 {applied.primary}", **_model_payload(router)}
+        return {"message": f"模型配置已保存并热切换为 {applied.primary}", **_model_payload(runtime)}
 
     @app.get("/v1/providers", dependencies=auth_dep)
     async def list_providers_api() -> dict[str, Any]:
-        return _providers_payload(router, _get_provider_store())
+        return _providers_payload(runtime, _get_provider_store())
 
     @app.post("/v1/providers", dependencies=auth_dep)
     async def create_provider_api(req: ProviderCreateRequest) -> dict[str, Any]:
@@ -411,10 +380,10 @@ def mount_web_ui(
                 models=req.models,
             )
             if req.api_key and req.api_key.strip():
-                set_env_secret(router.runtime.paths, entry.api_key_env, req.api_key.strip())
+                set_env_secret(runtime.paths, entry.api_key_env, req.api_key.strip())
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        return {"provider_id": entry.id, **_providers_payload(router, store)}
+        return {"provider_id": entry.id, **_providers_payload(runtime, store)}
 
     @app.put("/v1/providers/{provider_id}", dependencies=auth_dep)
     async def update_provider_api(provider_id: str, req: ProviderUpdateRequest) -> dict[str, Any]:
@@ -436,12 +405,12 @@ def mount_web_ui(
             )
         if req.api_key and req.api_key.strip():
             try:
-                set_env_secret(router.runtime.paths, updated.api_key_env, req.api_key.strip())
+                set_env_secret(runtime.paths, updated.api_key_env, req.api_key.strip())
             except ValueError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
                 ) from exc
-        return {"message": f"已保存服务商 {updated.name}", **_providers_payload(router, store)}
+        return {"message": f"已保存服务商 {updated.name}", **_providers_payload(runtime, store)}
 
     @app.delete("/v1/providers/{provider_id}", dependencies=auth_dep)
     async def delete_provider_api(provider_id: str) -> dict[str, Any]:
@@ -455,7 +424,7 @@ def mount_web_ui(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Provider '{provider_id}' not found.",
             )
-        return {"deleted": True, **_providers_payload(router, store)}
+        return {"deleted": True, **_providers_payload(runtime, store)}
 
     @app.post("/v1/providers/{provider_id}/fetch-models", dependencies=auth_dep)
     async def fetch_provider_models_api(
@@ -463,13 +432,13 @@ def mount_web_ui(
         req: ProviderFetchModelsRequest | None = None,
     ) -> dict[str, Any]:
         store = _get_provider_store()
-        entry = store.get_provider(provider_id, router.runtime.config.model)
+        entry = store.get_provider(provider_id, runtime.config.model)
         if entry is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Provider '{provider_id}' not found.",
             )
-        env_secrets = load_env_secrets(router.runtime.paths)
+        env_secrets = load_env_secrets(runtime.paths)
         api_key = (
             (req.api_key.strip() if req and req.api_key else None)
             or os.environ.get(entry.api_key_env)
@@ -496,7 +465,7 @@ def mount_web_ui(
         req: ProviderActivateRequest,
     ) -> dict[str, Any]:
         store = _get_provider_store()
-        entry = store.get_provider(provider_id, router.runtime.config.model)
+        entry = store.get_provider(provider_id, runtime.config.model)
         if entry is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -518,9 +487,7 @@ def mount_web_ui(
             reasoning_effort=req.reasoning_effort.strip() if req.reasoning_effort else None,
         )
         try:
-            applied = router.runtime.update_model_config(new_model_cfg)
-            if router.webhook_runtime is not None:
-                router.webhook_runtime.update_model_config(applied)
+            applied = runtime.update_model_config(new_model_cfg)
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -529,21 +496,21 @@ def mount_web_ui(
 
         if model_id not in entry.models:
             store.update_provider(provider_id, models=[*entry.models, model_id])
-        paths = router.runtime.paths
+        paths = runtime.paths
         persisted = load_config(paths).model_copy(update={"model": applied})
         save_config(paths, persisted)
         return {
             "message": f"已切换到 {entry.name} / {model_id}",
-            **_providers_payload(router, store),
+            **_providers_payload(runtime, store),
         }
 
     @app.get("/v1/memory", dependencies=auth_dep)
     async def inspector_memory() -> dict[str, Any]:
-        return _memory_payload(router)
+        return _memory_payload(runtime)
 
     @app.post("/v1/memory", dependencies=auth_dep)
     async def add_memory_entry(req: MemoryAddRequest) -> dict[str, Any]:
-        store = router.runtime.bundle.memory_store
+        store = runtime.bundle.memory_store
         store.reset_turn_failures()
         res = store.add(req.target, req.content)
         if not res.success:
@@ -551,11 +518,11 @@ def mount_web_ui(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=res.error or "Failed to add memory entry.",
             )
-        return {"message": res.message, **_memory_payload(router)}
+        return {"message": res.message, **_memory_payload(runtime)}
 
     @app.put("/v1/memory", dependencies=auth_dep)
     async def replace_memory_entry(req: MemoryReplaceRequest) -> dict[str, Any]:
-        store = router.runtime.bundle.memory_store
+        store = runtime.bundle.memory_store
         store.reset_turn_failures()
         res = store.replace(req.target, req.old_text, req.content)
         if not res.success:
@@ -563,11 +530,11 @@ def mount_web_ui(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=res.error or "Failed to replace memory entry.",
             )
-        return {"message": res.message, **_memory_payload(router)}
+        return {"message": res.message, **_memory_payload(runtime)}
 
     @app.delete("/v1/memory", dependencies=auth_dep)
     async def delete_memory_entry(req: MemoryDeleteRequest) -> dict[str, Any]:
-        store = router.runtime.bundle.memory_store
+        store = runtime.bundle.memory_store
         store.reset_turn_failures()
         res = store.remove(req.target, req.old_text)
         if not res.success:
@@ -575,16 +542,16 @@ def mount_web_ui(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=res.error or "Failed to remove memory entry.",
             )
-        return {"message": res.message, **_memory_payload(router)}
+        return {"message": res.message, **_memory_payload(runtime)}
 
     @app.get("/v1/skills", dependencies=auth_dep)
     async def inspector_skills() -> dict[str, Any]:
-        skills = _collect_skills(router.runtime.paths.skills_dir)
+        skills = _collect_skills(runtime.paths.skills_dir)
         return {"skills": skills}
 
     @app.get("/v1/skills/{name}", dependencies=auth_dep)
     async def inspector_skill_detail(name: str) -> dict[str, Any]:
-        found = _read_skill_body(name, router.runtime.paths.skills_dir)
+        found = _read_skill_body(name, runtime.paths.skills_dir)
         if found is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -595,7 +562,7 @@ def mount_web_ui(
 
     @app.post("/v1/skills", dependencies=auth_dep)
     async def create_skill(req: SkillCreateRequest) -> dict[str, Any]:
-        manager = router.runtime.bundle.skill_manager
+        manager = runtime.bundle.skill_manager
         res = manager.create(req.name.strip(), req.content)
         if not res.success:
             raise HTTPException(
@@ -606,7 +573,7 @@ def mount_web_ui(
 
     @app.put("/v1/skills/{name}", dependencies=auth_dep)
     async def update_skill(name: str, req: SkillEditRequest) -> dict[str, Any]:
-        manager = router.runtime.bundle.skill_manager
+        manager = runtime.bundle.skill_manager
         user_exists = manager.read_skill(name) is not None
         res = manager.edit(name, req.content) if user_exists else manager.create(name, req.content)
         if not res.success:
@@ -618,7 +585,7 @@ def mount_web_ui(
 
     @app.delete("/v1/skills/{name}", dependencies=auth_dep)
     async def delete_skill(name: str) -> dict[str, Any]:
-        manager = router.runtime.bundle.skill_manager
+        manager = runtime.bundle.skill_manager
         if manager.read_skill(name) is None:
             if _DEFAULT_SKILLS_DIR.is_dir() and SkillManager(_DEFAULT_SKILLS_DIR).read_skill(name):
                 raise HTTPException(
@@ -644,7 +611,7 @@ def mount_web_ui(
     ) -> dict[str, Any]:
         query = q.strip()
         if not query:
-            sessions = archive.browse_sessions(limit=limit, include_cron=True)
+            sessions = archive.browse_sessions(limit=limit, include_cron=False)
             return {"mode": "browse", "sessions": [asdict(item) for item in sessions]}
         hits = archive.search_discover(query, limit=limit, window=3)
         formatted_hits: list[dict[str, Any]] = []
@@ -684,49 +651,6 @@ def mount_web_ui(
             "session": asdict(session),
             "messages": [asdict(m) for m in messages],
         }
-
-    @app.get("/v1/cron", dependencies=auth_dep)
-    async def inspector_cron() -> dict[str, Any]:
-        jobs = _get_cron_store().list_jobs()
-        return {"jobs": [job.model_dump(mode="json") for job in jobs]}
-
-    @app.post("/v1/cron", dependencies=auth_dep)
-    async def create_cron_job(req: CronCreateRequest) -> dict[str, Any]:
-        try:
-            job = _get_cron_store().create_job(
-                req.name,
-                req.schedule,
-                req.prompt,
-                delivery_target=req.delivery_target,
-                enabled=req.enabled,
-            )
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        return {"job": job.model_dump(mode="json")}
-
-    @app.patch("/v1/cron/{job_id}", dependencies=auth_dep)
-    async def update_cron_job(job_id: str, req: CronUpdateRequest) -> dict[str, Any]:
-        updates = {k: v for k, v in req.model_dump().items() if v is not None}
-        try:
-            updated = _get_cron_store().update_job(job_id, **updates)
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        if updated is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Cron job '{job_id}' not found.",
-            )
-        return {"job": updated.model_dump(mode="json")}
-
-    @app.delete("/v1/cron/{job_id}", dependencies=auth_dep)
-    async def delete_cron_job(job_id: str) -> dict[str, Any]:
-        removed = _get_cron_store().remove_job(job_id)
-        if not removed:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Cron job '{job_id}' not found.",
-            )
-        return {"deleted": True, "job_id": job_id}
 
 
 __all__ = ["mount_web_ui"]

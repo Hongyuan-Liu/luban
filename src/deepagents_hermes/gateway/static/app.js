@@ -632,8 +632,6 @@
     body.innerHTML = '';
     if (state.activeTab === 'memory') renderMemoryTab(body);
     else if (state.activeTab === 'skills') renderSkillsTab(body);
-    else if (state.activeTab === 'sessions') renderSessionsTab(body);
-    else if (state.activeTab === 'cron') renderCronTab(body);
     else if (state.activeTab === 'system') renderSystemTab(body);
   }
 
@@ -934,64 +932,6 @@
     }
   }
 
-  function renderSessionsTab(container) {
-    const searchRow = document.createElement('div');
-    searchRow.className = 'form-row';
-    searchRow.innerHTML = `
-      <input id="fts-query" class="input" type="search" placeholder="SQLite FTS5 全文检索历史对话..." value="${MD.escapeHtml(state.sessionQuery)}" />
-      <button id="fts-go" class="btn btn-primary" style="white-space:nowrap;">检索</button>
-    `;
-    container.appendChild(searchRow);
-
-    const runSearch = async () => {
-      state.sessionQuery = searchRow.querySelector('#fts-query').value.trim();
-      try {
-        state.sessionSearchResult = await apiFetch(
-          `/v1/sessions/search?q=${encodeURIComponent(state.sessionQuery)}&limit=15`
-        );
-        renderInspector();
-      } catch (err) {
-        toast(`检索失败：${err.message}`, 'err');
-      }
-    };
-    searchRow.querySelector('#fts-go').onclick = runSearch;
-    searchRow.querySelector('#fts-query').onkeydown = (e) => {
-      if (e.key === 'Enter') runSearch();
-    };
-
-    const res = state.sessionSearchResult;
-    if (!res) {
-      container.innerHTML += '<div class="empty-note">输入关键词进行 FTS5 全文检索，或留空浏览最近归档会话。</div>';
-      return;
-    }
-
-    const items = res.mode === 'discover' ? res.hits || [] : res.sessions || [];
-    if (!items.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-note';
-      empty.textContent = '未找到匹配的会话记录';
-      container.appendChild(empty);
-      return;
-    }
-
-    items.forEach((item) => {
-      const card = document.createElement('div');
-      card.className = 'card';
-      card.style.cursor = 'pointer';
-      card.innerHTML = `
-        <div class="card-head">
-          <span class="card-title">${MD.escapeHtml(item.title || item.session_id)}</span>
-          <span class="badge">${MD.escapeHtml(item.source || 'session')}</span>
-        </div>
-        <div class="entry-text" style="color:var(--text-dim);">${MD.escapeHtml(
-          item.snippet || `消息数：${item.message_count || 0} · 线程：${item.thread_id || ''}`
-        )}</div>
-      `;
-      card.onclick = () => openSessionTranscriptModal(item.session_id);
-      container.appendChild(card);
-    });
-  }
-
   async function openSessionTranscriptModal(sessionId) {
     try {
       const data = await apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}`);
@@ -1027,105 +967,6 @@
     } catch (err) {
       toast(`加载归档失败：${err.message}`, 'err');
     }
-  }
-
-  function renderCronTab(container) {
-    const addCard = document.createElement('div');
-    addCard.className = 'card';
-    addCard.innerHTML = `
-      <div class="card-head"><span class="card-title">＋ 新建定时任务</span></div>
-      <div class="form-grid">
-        <div class="form-row">
-          <input id="cron-name" class="input" placeholder="任务名称（如：每日简报）" />
-          <input id="cron-sched" class="input" placeholder="Cron 表达式（如 0 9 * * *）" style="font-family:var(--font-mono);" />
-        </div>
-        <div class="chip-list">
-          <button type="button" class="btn btn-sm" data-preset="0 * * * *">每小时</button>
-          <button type="button" class="btn btn-sm" data-preset="0 9 * * *">每天 09:00</button>
-          <button type="button" class="btn btn-sm" data-preset="0 9 * * 1">每周一 09:00</button>
-        </div>
-        <textarea id="cron-prompt" class="textarea" rows="2" placeholder="定时触发时发给 Agent 的提示词..."></textarea>
-        <button id="cron-create-btn" class="btn btn-primary">创建定时任务</button>
-      </div>
-    `;
-    addCard.querySelectorAll('[data-preset]').forEach((b) => {
-      b.onclick = () => {
-        addCard.querySelector('#cron-sched').value = b.dataset.preset;
-      };
-    });
-    addCard.querySelector('#cron-create-btn').onclick = async () => {
-      const name = addCard.querySelector('#cron-name').value.trim();
-      const schedule = addCard.querySelector('#cron-sched').value.trim();
-      const prompt = addCard.querySelector('#cron-prompt').value.trim();
-      if (!name || !schedule || !prompt) return toast('请完整填写名称、表达式和提示词', 'err');
-      try {
-        await apiFetch('/v1/cron', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name, schedule, prompt }),
-        });
-        toast('定时任务已创建', 'ok');
-        await loadCron();
-        renderInspector();
-      } catch (err) {
-        toast(`创建失败：${err.message}`, 'err');
-      }
-    };
-    container.appendChild(addCard);
-
-    if (!state.cronJobs.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-note';
-      empty.textContent = '暂无定时任务';
-      container.appendChild(empty);
-      return;
-    }
-
-    state.cronJobs.forEach((job) => {
-      const card = document.createElement('div');
-      card.className = 'card';
-      card.innerHTML = `
-        <div class="card-head">
-          <span class="card-title">${MD.escapeHtml(job.name)}</span>
-          <span class="badge ${job.enabled ? 'badge-user' : 'badge-warn'}">${job.enabled ? '运行中' : '已暂停'}</span>
-        </div>
-        <div class="chip-list">
-          <span class="chip">${MD.escapeHtml(job.schedule)}</span>
-          <span class="chip">target: ${MD.escapeHtml(job.delivery_target || 'local')}</span>
-          ${job.last_status ? `<span class="chip">last: ${MD.escapeHtml(job.last_status)}</span>` : ''}
-        </div>
-        <div class="entry-text" style="color:var(--text-dim);">${MD.escapeHtml(job.prompt)}</div>
-        <div class="entry-actions">
-          <button class="btn btn-sm" data-act="toggle">${job.enabled ? '暂停' : '启用'}</button>
-          <button class="btn btn-danger btn-sm" data-act="del">删除</button>
-        </div>
-      `;
-      card.querySelector('[data-act="toggle"]').onclick = async () => {
-        try {
-          await apiFetch(`/v1/cron/${encodeURIComponent(job.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: !job.enabled }),
-          });
-          toast(job.enabled ? '任务已暂停' : '任务已启用', 'ok');
-          await loadCron();
-          renderInspector();
-        } catch (err) {
-          toast(`操作失败：${err.message}`, 'err');
-        }
-      };
-      card.querySelector('[data-act="del"]').onclick = async () => {
-        try {
-          await apiFetch(`/v1/cron/${encodeURIComponent(job.id)}`, { method: 'DELETE' });
-          toast('任务已删除', 'ok');
-          await loadCron();
-          renderInspector();
-        } catch (err) {
-          toast(`删除失败：${err.message}`, 'err');
-        }
-      };
-      container.appendChild(card);
-    });
   }
 
   // ---------- Cherry Studio-style Provider & Model Manager ----------
@@ -1612,7 +1453,7 @@
     cfgCard.innerHTML = `
       <div class="card-head"><span class="card-title">运行时信息</span></div>
       <div class="entry-item"><div class="form-label">工作区路径</div><div class="entry-text" style="font-family:var(--font-mono);">${MD.escapeHtml(st.workspace || '-')}</div></div>
-      <div class="entry-item"><div class="form-label">安全审批策略</div><div class="entry-text">${MD.escapeHtml(st.approval_mode)} · Webhook 隔离：${st.webhook_enabled ? '已启用' : '未启用'}</div></div>
+      <div class="entry-item"><div class="form-label">安全审批策略</div><div class="entry-text">${MD.escapeHtml(st.approval_mode)}</div></div>
       <div class="entry-item">
         <div class="form-label">已启用 Toolsets</div>
         <div class="chip-list">${(st.enabled_toolsets || []).map((t) => `<span class="chip">${MD.escapeHtml(t)}</span>`).join('')}</div>
@@ -1651,26 +1492,16 @@
     } catch (_) {}
   }
 
-  async function loadCron() {
-    try {
-      const data = await apiFetch('/v1/cron');
-      state.cronJobs = data.jobs || [];
-    } catch (_) {}
-  }
-
   async function loadSessions() {
     try {
       const data = await apiFetch('/v1/sessions/search?limit=15');
       state.archivedSessions = data.sessions || [];
-      if (!state.sessionSearchResult) {
-        state.sessionSearchResult = data;
-      }
       renderSidebar();
     } catch (_) {}
   }
 
   async function refreshAll() {
-    await Promise.all([loadStatus(), loadProviders(), loadMemory(), loadSkills(), loadCron(), loadSessions()]);
+    await Promise.all([loadStatus(), loadProviders(), loadMemory(), loadSkills(), loadSessions()]);
     renderInspector();
   }
 

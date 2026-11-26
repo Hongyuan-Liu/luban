@@ -34,7 +34,6 @@ from deepagents_hermes.middleware import (
     HermesContextMiddleware,
     HermesMemoryMiddleware,
     HermesSkillsMiddleware,
-    LearningNudgeMiddleware,
     SessionArchiveMiddleware,
 )
 from deepagents_hermes.security import ApprovalPolicy
@@ -120,13 +119,11 @@ def build_hermes_agent(
     checkpointer: Checkpointer | None = None,
     model: BaseChatModel | None = None,
     session_archive: SessionArchive | None = None,
-    cron_store: Any | None = None,
     enabled_toolsets: Sequence[str] | None = None,
     extra_tools: Sequence[BaseTool] = (),
     approval_mode_override: Literal["prompt", "auto_allow", "deny_dangerous"] | None = None,
     read_only_backend: bool = False,
     source: str = "cli",
-    personality: str | None = None,
 ) -> HermesAgentBundle:
     """Assemble a complete Hermes `CompiledStateGraph` via `deepagents.create_deep_agent()`."""
     paths.ensure_dirs()
@@ -166,7 +163,6 @@ def build_hermes_agent(
         memory_store=memory_store,
         skill_manager=skill_manager,
         session_archive=archive,
-        cron_store=cron_store,
     )
     tools = build_default_registry().build_tools(
         tool_ctx,
@@ -195,7 +191,6 @@ def build_hermes_agent(
     else:
         subagents = []
 
-    resolved_personality = personality if personality is not None else config.context.personality
     middlewares: list[AgentMiddleware[Any, Any, Any]] = [
         _build_summarization_middleware(
             active_model,
@@ -203,8 +198,7 @@ def build_hermes_agent(
             config.context.auto_compact_threshold,
         )
     ]
-    if read_only_backend and enabled_toolsets is not None and "webhook_safe" in enabled_toolsets:
-        # Restrict untrusted webhook agents to read-only filesystem tools in-place.
+    if read_only_backend:
         middlewares.append(_build_read_only_fs_middleware(backend))
     else:
         middlewares.append(
@@ -225,7 +219,6 @@ def build_hermes_agent(
         HermesContextMiddleware(
             paths=paths,
             workspace_dir=workspace_dir,
-            personality=resolved_personality,
             max_file_chars=config.context.max_file_chars,
         )
     )
@@ -237,19 +230,12 @@ def build_hermes_agent(
                 user_char_limit=config.memory.user_char_limit,
             )
         )
-    middlewares.extend(
-        [
-            LearningNudgeMiddleware(
-                min_tool_calls=config.learning.nudge_min_tool_calls,
-                interval_turns=config.learning.nudge_interval_turns,
-                enabled=config.learning.enabled,
-            ),
-            SessionArchiveMiddleware(
-                archive,
-                source=source,
-                model_name=model_label,
-            ),
-        ]
+    middlewares.append(
+        SessionArchiveMiddleware(
+            archive,
+            source=source,
+            model_name=model_label,
+        )
     )
     if approval_policy.approval_mode == "deny_dangerous":
         middlewares.append(CommandDenyMiddleware(approval_policy))

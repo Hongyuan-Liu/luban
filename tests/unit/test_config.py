@@ -12,10 +12,7 @@ from langchain_core.tools import tool
 
 from deepagents_hermes.config import (
     HermesConfig,
-    create_profile,
-    delete_profile,
     get_config_value,
-    list_profiles,
     load_config,
     load_env_secrets,
     redact_secrets,
@@ -26,45 +23,14 @@ from deepagents_hermes.config import (
 )
 
 
-def test_resolve_paths_default_and_profile_isolation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resolve_paths_default_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEEPAGENTS_HERMES_HOME", str(tmp_path))
     default_paths = resolve_paths()
-    work_paths = resolve_paths(profile="work")
     assert default_paths.home == tmp_path
-    assert work_paths.home == tmp_path / "profiles" / "work"
-    assert work_paths.memories_dir == work_paths.home / "memories"
-    assert work_paths.archive_db == work_paths.home / "state" / "archive.sqlite"
-    assert work_paths.checkpoints_db == work_paths.home / "state" / "checkpoints.sqlite"
-    assert work_paths.cron_jobs_file == work_paths.home / "cron" / "jobs.json"
-    assert work_paths.cron_lock_file == work_paths.home / "cron" / ".tick.lock"
-    assert work_paths.cron_outputs_dir == work_paths.home / "cron" / "outputs"
-    assert work_paths.gateway_routes_file == work_paths.home / "state" / "gateway_routes.json"
-
-
-def test_profile_validation_create_list_clone_and_delete(tmp_path: Path) -> None:
-    base = resolve_paths(base_dir=tmp_path)
-    base.ensure_dirs()
-    set_config_value(base, "memory.memory_char_limit", 1800)
-    base.soul_file.write_text("Stay curious.", encoding="utf-8")
-    base.archive_db.write_text("do-not-copy", encoding="utf-8")
-
-    cloned = create_profile("dev", clone_from="default", base_dir=tmp_path)
-    assert load_config(cloned).memory.memory_char_limit == 1800
-    assert cloned.soul_file.read_text(encoding="utf-8") == "Stay curious."
-    assert not cloned.archive_db.exists()
-    assert "dev" in list_profiles(base_dir=tmp_path)
-
-    with pytest.raises(ValueError):
-        create_profile("default", base_dir=tmp_path)
-    with pytest.raises(ValueError):
-        create_profile("../escape", base_dir=tmp_path)
-    with pytest.raises(ValueError):
-        delete_profile("default", base_dir=tmp_path)
-
-    delete_profile("dev", base_dir=tmp_path)
-    assert "dev" not in list_profiles(base_dir=tmp_path)
+    assert default_paths.memories_dir == default_paths.home / "memories"
+    assert default_paths.archive_db == default_paths.home / "state" / "archive.sqlite"
+    assert default_paths.checkpoints_db == default_paths.home / "state" / "checkpoints.sqlite"
+    assert default_paths.gateway_routes_file == default_paths.home / "state" / "gateway_routes.json"
 
 
 def test_config_defaults_roundtrip_and_secret_rejection(tmp_path: Path) -> None:
@@ -72,11 +38,8 @@ def test_config_defaults_roundtrip_and_secret_rejection(tmp_path: Path) -> None:
     assert defaults.memory.memory_char_limit == 2200
     assert defaults.memory.user_char_limit == 1375
     assert defaults.context.max_file_chars == 20000
-    assert defaults.learning.nudge_min_tool_calls == 5
-    assert defaults.learning.nudge_interval_turns == 3
     assert defaults.security.approval_mode == "prompt"
-    assert defaults.cron.tick_seconds == 60
-    assert defaults.toolsets.enabled == ["core", "learning", "automation"]
+    assert defaults.toolsets.enabled == ["learning"]
 
     paths = resolve_paths(base_dir=tmp_path)
     paths.ensure_dirs()

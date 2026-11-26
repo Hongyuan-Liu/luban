@@ -18,7 +18,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from deepagents_hermes.cli.commands import open_mcp_tools
 from deepagents_hermes.cli.tui import TerminalUI
 from deepagents_hermes.config import HermesConfig, HermesPaths
-from deepagents_hermes.cron import CronStore
 from deepagents_hermes.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
@@ -91,7 +90,6 @@ async def run_repl(
     *,
     model_override: BaseChatModel | None = None,
     thread_id: str | None = None,
-    personality: str | None = None,
     approval_mode_override: Literal["prompt", "auto_allow", "deny_dangerous"] | None = None,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], Any] | None = None,
@@ -104,7 +102,6 @@ async def run_repl(
     emit_line: Callable[[str], Any] = _default_output if output_fn is None else output_fn
 
     paths.ensure_dirs()
-    cron_store = CronStore(paths.cron_jobs_file, paths.cron_outputs_dir)
     current_thread_id = thread_id or f"thread-{uuid.uuid4().hex[:12]}"
     pending_pinned_skills: list[str] = []
 
@@ -118,11 +115,9 @@ async def run_repl(
             workspace_dir,
             checkpointer,
             model_override=model_override,
-            cron_store=cron_store,
             source="cli",
             approval_mode_override=approval_mode_override,
             extra_tools=mcp_tools,
-            personality=personality,
         )
         try:
             tui: TerminalUI | None = None

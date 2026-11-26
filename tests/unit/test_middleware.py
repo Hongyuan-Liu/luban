@@ -23,7 +23,6 @@ from deepagents_hermes.middleware import (
     HermesContextMiddleware,
     HermesMemoryMiddleware,
     HermesSkillsMiddleware,
-    LearningNudgeMiddleware,
     SessionArchiveMiddleware,
 )
 from deepagents_hermes.security import ApprovalPolicy
@@ -112,7 +111,7 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
     assert "Repo rules here" in out_sys.text
 
 
-def test_context_middleware_no_git_stops_at_cwd_personality_and_truncates(tmp_path: Path) -> None:
+def test_context_middleware_no_git_stops_at_cwd_and_truncates(tmp_path: Path) -> None:
     (tmp_path / "AGENTS.md").write_text("OUTSIDE_CWD_AGENTS", encoding="utf-8")
     (tmp_path / ".hermes.md").write_text("OUTSIDE_CWD_HERMES", encoding="utf-8")
     ws = tmp_path / "project" / "sub"
@@ -125,7 +124,6 @@ def test_context_middleware_no_git_stops_at_cwd_personality_and_truncates(tmp_pa
     mw = HermesContextMiddleware(
         paths=paths,
         workspace_dir=ws,
-        personality="pirate",
         max_file_chars=180,
     )
 
@@ -136,7 +134,6 @@ def test_context_middleware_no_git_stops_at_cwd_personality_and_truncates(tmp_pa
         assert "OUTSIDE_CWD_AGENTS" not in frozen
         assert "OUTSIDE_CWD_HERMES" not in frozen
         assert "truncated" in frozen.lower()
-        assert "pirate" in frozen.lower() or "ahoy" in frozen.lower()
 
         seen: list[ModelRequest[Any]] = []
 
@@ -280,133 +277,6 @@ def test_hermes_skills_middleware_source_priority_for_pinned_skill(tmp_path: Pat
     assert upd is not None
     assert len(upd["messages"]) == 1
     assert "User override body" in str(upd["messages"][0].content)
-
-
-def test_learning_nudge_piggybacks_next_turn_without_mutating_system_prompt() -> None:
-    mw = LearningNudgeMiddleware(min_tool_calls=2, interval_turns=1)
-    # Simulate qualifying turn ending with AI text after 2 tool calls
-    ai_with_tools = AIMessage(
-        content="",
-        tool_calls=[
-            {"id": "1", "name": "read_file", "args": {}},
-            {"id": "2", "name": "execute", "args": {}},
-        ],
-    )
-    upd1 = mw.after_model(
-        {"messages": [ai_with_tools], "turns_since_learning": 0, "tool_calls_in_window": 0},
-        runtime=None,  # type: ignore[arg-type]
-    )
-    assert upd1 is not None
-    assert upd1["tool_calls_in_window"] == 2
-    upd2 = mw.after_model(
-        {
-            "messages": [ai_with_tools, AIMessage(content="Done")],
-            "turns_since_learning": 0,
-            "tool_calls_in_window": 2,
-        },
-        runtime=None,  # type: ignore[arg-type]
-    )
-    assert upd2 is not None
-    assert upd2["pending_learning_nudge"] is True
-
-    # Next turn wrap_model_call / awrap_model_call injects transient HumanMessage
-    sys_msg = SystemMessage(content="Stable system prompt")
-    user_msg = HumanMessage(content="Next question")
-    captured: list[ModelRequest[Any]] = []
-
-    def _handler(req: ModelRequest[Any]) -> ModelResponse[Any]:
-        captured.append(req)
-        return ModelResponse(result=[AIMessage(content="Answer")])
-
-    mw.wrap_model_call(
-        _make_model_request(
-            messages=[user_msg],
-            system_message=sys_msg,
-            state={"pending_learning_nudge": True},
-        ),
-        _handler,
-    )
-    assert len(captured) == 1
-    assert captured[0].system_message is sys_msg
-    assert len(captured[0].messages) == 2
-    nudge = captured[0].messages[-1]
-    assert isinstance(nudge, HumanMessage)
-    assert nudge.additional_kwargs.get("lc_source") == "learning_nudge"
-    # Original state messages untouched
-    assert len(captured[0].state["messages"]) == 1
-
-    async def _run() -> None:
-        async def _ahandler(req: ModelRequest[Any]) -> ModelResponse[Any]:
-            captured.append(req)
-            return ModelResponse(result=[AIMessage(content="Async answer")])
-
-        await mw.awrap_model_call(
-            _make_model_request(
-                messages=[user_msg],
-                system_message=sys_msg,
-                state={"pending_learning_nudge": True},
-            ),
-            _ahandler,
-        )
-        assert len(captured) == 2
-        assert captured[1].messages[-1].additional_kwargs.get("lc_source") == "learning_nudge"
-
-        # After model consumes the nudged turn, pending flag resets; learning tool resets counters
-        reset_upd = await mw.aafter_model(
-            {
-                "messages": [user_msg, AIMessage(content="Noted")],
-                "turns_since_learning": 0,
-                "tool_calls_in_window": 0,
-                "pending_learning_nudge": True,
-            },
-            runtime=None,  # type: ignore[arg-type]
-        )
-        assert reset_upd is not None
-        assert reset_upd["pending_learning_nudge"] is False
-
-        mem_call = AIMessage(
-            content="", tool_calls=[{"id": "m1", "name": "memory", "args": {"action": "add"}}]
-        )
-        mem_upd = mw.after_model(
-            {
-                "messages": [mem_call],
-                "turns_since_learning": 2,
-                "tool_calls_in_window": 5,
-                "pending_learning_nudge": True,
-            },
-            runtime=None,  # type: ignore[arg-type]
-        )
-        assert mem_upd == {
-            "turns_since_learning": 0,
-            "tool_calls_in_window": 0,
-            "pending_learning_nudge": False,
-        }
-
-        skill_call = AIMessage(
-            content="",
-            tool_calls=[{"id": "s1", "name": "skill_manage", "args": {"action": "create"}}],
-        )
-        skill_upd = mw.after_model(
-            {
-                "messages": [skill_call],
-                "turns_since_learning": 1,
-                "tool_calls_in_window": 3,
-                "pending_learning_nudge": True,
-            },
-            runtime=None,  # type: ignore[arg-type]
-        )
-        assert skill_upd == {
-            "turns_since_learning": 0,
-            "tool_calls_in_window": 0,
-            "pending_learning_nudge": False,
-        }
-
-        disabled_mw = LearningNudgeMiddleware(min_tool_calls=1, interval_turns=1, enabled=False)
-        assert (
-            disabled_mw.after_model({"messages": [AIMessage(content="ok")]}, runtime=None) is None
-        )  # type: ignore[arg-type]
-
-    asyncio.run(_run())
 
 
 def test_session_archive_middleware_archives_usage_and_splits_on_compression(
@@ -558,7 +428,6 @@ def test_middleware_stack_private_state_and_create_agent_integration(tmp_path: P
     middlewares = [
         HermesContextMiddleware(paths=paths, workspace_dir=ws),
         HermesMemoryMiddleware(store),
-        LearningNudgeMiddleware(min_tool_calls=1, interval_turns=1),
         SessionArchiveMiddleware(archive, source="cli", model_name="fake"),
         HermesSkillsMiddleware(backend=backend, sources=["/"]),
         CommandDenyMiddleware(ApprovalPolicy(SecurityConfig(approval_mode="deny_dangerous"))),
@@ -570,9 +439,6 @@ def test_middleware_stack_private_state_and_create_agent_integration(tmp_path: P
         assert {
             "frozen_context",
             "frozen_memory_block",
-            "turns_since_learning",
-            "tool_calls_in_window",
-            "pending_learning_nudge",
             "last_summarization_cutoff",
             "active_archive_session_id",
             "archived_message_count",
@@ -617,12 +483,6 @@ def test_middleware_stack_private_state_and_create_agent_integration(tmp_path: P
     sys_prompts = [call[0].content for call in llm.recorded_calls]
     assert sys_prompts[0] == sys_prompts[1] == sys_prompts[2]
     assert "Helpful soul." in str(sys_prompts[0])
-    # Turn 2 saw transient learning nudge in outgoing messages, NOT persisted to archive
-    assert any(
-        isinstance(m, HumanMessage) and m.additional_kwargs.get("lc_source") == "learning_nudge"
-        for m in llm.recorded_calls[2]
-    )
     hits = archive.search_discover("Turn")
     assert len(hits) == 1
-    assert all("learning_nudge" not in m.content for m in hits[0].anchor_messages)
     archive.close()

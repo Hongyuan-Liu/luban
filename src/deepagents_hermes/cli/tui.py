@@ -38,7 +38,6 @@ _BUILTIN_SLASH_ITEMS: tuple[tuple[str, str], ...] = (
     ("/retry", "重发刚才被撤销的问题"),
     ("/skills", "列出全部内置与用户技能"),
     ("/model", "会话内热切换模型（如 /model openai:gpt-4o）"),
-    ("/personality", "切换助手人格（/new 后生效）"),
     ("/clear", "清屏并重绘顶部状态面板"),
     ("/help", "显示全部斜杠命令说明"),
     ("/exit", "退出交互式终端"),

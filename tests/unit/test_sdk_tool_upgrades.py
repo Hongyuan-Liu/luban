@@ -52,7 +52,7 @@ def test_subagents_enabled_false_omits_task_tool(tmp_path: Path) -> None:
     ws.mkdir()
 
     cfg = HermesConfig.model_validate(
-        {"toolsets": {"enabled": ["core"], "subagents_enabled": False}}
+        {"toolsets": {"enabled": ["learning"], "subagents_enabled": False}}
     )
     fake_llm = ScriptedFakeChatModel(responses=[AIMessage(content="ok")])
     bundle = build_hermes_agent(cfg, paths, workspace_dir=ws, model=fake_llm)

@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from deepagents_hermes.config import HermesConfig
-from deepagents_hermes.middleware.context import BUILTIN_PERSONALITIES
 from deepagents_hermes.storage import SessionArchive
 
 _SLASH_CMD_RE = re.compile(r"^/([a-zA-Z0-9_-]+)(?:\s+(.*))?$", re.DOTALL)
@@ -17,7 +16,6 @@ _HELP_TEXT = """可用斜杠命令：
   /new, /reset           开启新会话线程（刷新冻结的上下文、记忆与技能索引）
   /resume [序号|id|last] 查看最近历史会话，或恢复指定会话继续对话
   /model [spec]          查看或切换当前对话模型
-  /personality [name]    查看或切换人格设定（在新会话中生效，保护当前缓存）
   /skills                列出可用技能
   /<skill-name> [prompt] 本轮 Pin 注入指定技能并可选附带提示词
   /compress, /compact    手动压缩当前对话历史并切分归档谱系分段
@@ -47,11 +45,9 @@ class CommandRuntimeProtocol(Protocol):
 
     def rotate_session_thread(self, thread_id: str) -> str: ...
     def switch_model(self, model_spec: str) -> str: ...
-    def switch_personality(self, name: str) -> str: ...
     def discover_skills(self) -> list[dict[str, str]]: ...
     def cancel_turn(self, thread_id: str) -> bool: ...
     def current_model_name(self) -> str: ...
-    def current_personality_name(self) -> str | None: ...
     async def compress_thread(self, thread_id: str) -> str: ...
     async def undo_last_turn(self, thread_id: str) -> str: ...
     async def retry_last_turn(self, thread_id: str) -> tuple[str, str | None]: ...
@@ -160,20 +156,6 @@ async def _cmd_model(
     return SlashCommandResult(handled=True, output=runtime.switch_model(arg))
 
 
-async def _cmd_personality(
-    runtime: CommandRuntimeProtocol, thread_id: str, arg: str
-) -> SlashCommandResult:
-    del thread_id
-    if not arg:
-        current = runtime.current_personality_name() or "默认"
-        available = ", ".join(sorted(BUILTIN_PERSONALITIES))
-        return SlashCommandResult(
-            handled=True,
-            output=f"当前人格：{current}（内置可选：{available}）",
-        )
-    return SlashCommandResult(handled=True, output=runtime.switch_personality(arg))
-
-
 async def _cmd_skills(
     runtime: CommandRuntimeProtocol, thread_id: str, arg: str
 ) -> SlashCommandResult:
@@ -256,7 +238,6 @@ _BUILTIN_COMMANDS: dict[str, _CommandFn] = {
     "reset": _cmd_new,
     "resume": _cmd_resume,
     "model": _cmd_model,
-    "personality": _cmd_personality,
     "skills": _cmd_skills,
     "compress": _cmd_compress,
     "compact": _cmd_compress,
