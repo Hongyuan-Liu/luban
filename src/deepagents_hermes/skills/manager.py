@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -437,3 +438,53 @@ class SkillManager:
             return skill_md.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return None
+
+
+DEFAULT_SKILLS_DIR = Path(__file__).resolve().parent / "defaults"
+
+
+def discover_all_skills(
+    user_skills_dir: Path,
+    *,
+    builtin_dir: Path = DEFAULT_SKILLS_DIR,
+    extra_dirs: Sequence[str | Path] = (),
+    disabled: Sequence[str] = (),
+) -> list[dict[str, str]]:
+    """Discover enabled skills with `user > extra > builtin` precedence."""
+    disabled_set = set(disabled)
+    by_name: dict[str, dict[str, str]] = {}
+    sources: list[tuple[str, Path]] = [("builtin", builtin_dir)]
+    for raw_dir in extra_dirs:
+        sources.append(("extra", Path(raw_dir).expanduser()))
+    sources.append(("user", user_skills_dir))
+
+    for source_label, directory in sources:
+        if not directory.is_dir():
+            continue
+        for item in SkillManager(directory).list_skills():
+            if item["name"] not in disabled_set:
+                by_name[item["name"]] = {**item, "source": source_label}
+
+    return [by_name[name] for name in sorted(by_name)]
+
+
+def read_skill_across_dirs(
+    name: str,
+    user_skills_dir: Path,
+    *,
+    builtin_dir: Path = DEFAULT_SKILLS_DIR,
+    extra_dirs: Sequence[str | Path] = (),
+) -> tuple[str, str] | None:
+    """Read `(source, content)` for `name` using `user > extra > builtin` precedence."""
+    sources: list[tuple[str, Path]] = [("user", user_skills_dir)]
+    for raw_dir in reversed(list(extra_dirs)):
+        sources.append(("extra", Path(raw_dir).expanduser()))
+    sources.append(("builtin", builtin_dir))
+
+    for source_label, directory in sources:
+        if not directory.is_dir():
+            continue
+        content = SkillManager(directory).read_skill(name)
+        if content is not None:
+            return source_label, content
+    return None

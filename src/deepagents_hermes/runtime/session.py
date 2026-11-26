@@ -37,7 +37,7 @@ from deepagents_hermes.runtime.events import (
     TurnCompleted,
     TurnError,
 )
-from deepagents_hermes.skills import SkillManager
+from deepagents_hermes.skills import discover_all_skills
 from deepagents_hermes.storage import SessionArchive
 
 
@@ -152,19 +152,12 @@ class AgentSessionRuntime:
 
     def discover_skills(self) -> list[dict[str, str]]:
         """List non-disabled skills across builtin, extra, and user skill directories."""
-        disabled = set(self.config.skills.disabled)
-        by_name: dict[str, dict[str, str]] = {}
-        dirs = [BUILTIN_SKILLS_DIR]
-        dirs.extend(Path(raw).expanduser() for raw in self.config.skills.extra_dirs)
-        for directory in dirs:
-            if directory.is_dir():
-                for item in SkillManager(directory).list_skills():
-                    if item["name"] not in disabled:
-                        by_name[item["name"]] = item
-        for item in self.bundle.skill_manager.list_skills():
-            if item["name"] not in disabled:
-                by_name[item["name"]] = item
-        return [by_name[name] for name in sorted(by_name)]
+        return discover_all_skills(
+            self.paths.skills_dir,
+            builtin_dir=BUILTIN_SKILLS_DIR,
+            extra_dirs=self.config.skills.extra_dirs,
+            disabled=self.config.skills.disabled,
+        )
 
     def switch_model(self, model_spec: str) -> str:
         """Rebuild the agent graph using `model_spec` while preserving checkpointer state."""

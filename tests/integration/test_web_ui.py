@@ -74,6 +74,8 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 assert client.get("/static/styles.css").status_code == 200
                 assert client.get("/static/markdown.js").status_code == 200
                 assert client.get("/static/app.js").status_code == 200
+                assert client.get("/static/inspector.js").status_code == 200
+                assert client.get("/static/providers.js").status_code == 200
                 assert client.get("/static/..%2Fweb_ui.py").status_code == 404
                 assert client.get("/health").status_code == 200
 

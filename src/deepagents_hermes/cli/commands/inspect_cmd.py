@@ -2,54 +2,20 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import click
 
 from deepagents_hermes.agent import BUILTIN_SKILLS_DIR
 from deepagents_hermes.cli.commands import get_cli_context
-from deepagents_hermes.config import HermesConfig, HermesPaths, load_config
+from deepagents_hermes.config import load_config
 from deepagents_hermes.skills import (
-    SkillManager,
+    discover_all_skills,
     install_skills_from_source,
     list_installed_packs,
+    read_skill_across_dirs,
     remove_skill_or_pack,
 )
 from deepagents_hermes.storage import SessionArchive
 from deepagents_hermes.tools import build_default_registry
-
-
-def _discover_skills(config: HermesConfig, paths: HermesPaths) -> list[dict[str, str]]:
-    """Collect enabled skills across built-in, extra, and user profile directories."""
-    disabled = set(config.skills.disabled)
-    by_name: dict[str, dict[str, str]] = {}
-    sources: list[tuple[str, Path]] = [("builtin", BUILTIN_SKILLS_DIR)]
-    for raw_dir in config.skills.extra_dirs:
-        sources.append(("extra", Path(raw_dir).expanduser()))
-    sources.append(("user", paths.skills_dir))
-
-    for source_label, directory in sources:
-        if not directory.is_dir():
-            continue
-        for item in SkillManager(directory).list_skills():
-            if item["name"] not in disabled:
-                by_name[item["name"]] = {**item, "source": source_label}
-
-    return [by_name[name] for name in sorted(by_name)]
-
-
-def _read_skill_content(config: HermesConfig, paths: HermesPaths, name: str) -> str | None:
-    """Read `SKILL.md` for `name` using user > extra > built-in precedence."""
-    dirs: list[Path] = [paths.skills_dir]
-    dirs.extend(Path(raw).expanduser() for raw in reversed(config.skills.extra_dirs))
-    dirs.append(BUILTIN_SKILLS_DIR)
-    for directory in dirs:
-        if not directory.is_dir():
-            continue
-        content = SkillManager(directory).read_skill(name)
-        if content is not None:
-            return content
-    return None
 
 
 @click.group("tools")
@@ -76,16 +42,21 @@ def tools_list(ctx: click.Context) -> None:
 
 @click.group("skills")
 def skills_group() -> None:
-    """Inspect built-in and profile skills."""
+    """Inspect and manage built-in and user skills."""
 
 
 @skills_group.command("list")
 @click.pass_context
 def skills_list(ctx: click.Context) -> None:
-    """List all enabled skills from built-in defaults, extra dirs, and the profile."""
+    """List all enabled skills from built-in defaults, extra dirs, and user skills."""
     paths = get_cli_context(ctx).paths
     config = load_config(paths)
-    items = _discover_skills(config, paths)
+    items = discover_all_skills(
+        paths.skills_dir,
+        builtin_dir=BUILTIN_SKILLS_DIR,
+        extra_dirs=config.skills.extra_dirs,
+        disabled=config.skills.disabled,
+    )
     if not items:
         click.echo("No skills found.")
         return
@@ -100,10 +71,15 @@ def skills_show(ctx: click.Context, name: str) -> None:
     """Display the `SKILL.md` definition for a skill."""
     paths = get_cli_context(ctx).paths
     config = load_config(paths)
-    content = _read_skill_content(config, paths, name)
-    if content is None:
+    found = read_skill_across_dirs(
+        name,
+        paths.skills_dir,
+        builtin_dir=BUILTIN_SKILLS_DIR,
+        extra_dirs=config.skills.extra_dirs,
+    )
+    if found is None:
         raise click.ClickException(f"Skill {name!r} not found.")
-    click.echo(content.rstrip())
+    click.echo(found[1].rstrip())
 
 
 @skills_group.command("install")
@@ -195,14 +171,13 @@ def sessions_group() -> None:
 
 @sessions_group.command("list")
 @click.option("--limit", default=20, show_default=True, type=int, help="Max sessions to display.")
-@click.option("--no-cron", is_flag=True, default=False, help="Exclude cron sessions.")
 @click.pass_context
-def sessions_list(ctx: click.Context, limit: int, no_cron: bool) -> None:
+def sessions_list(ctx: click.Context, limit: int) -> None:
     """List recent archived sessions."""
     paths = get_cli_context(ctx).paths
     archive = SessionArchive(paths.archive_db)
     try:
-        sessions = archive.browse_sessions(limit=limit, include_cron=not no_cron)
+        sessions = archive.browse_sessions(limit=limit, include_cron=False)
     finally:
         archive.close()
 

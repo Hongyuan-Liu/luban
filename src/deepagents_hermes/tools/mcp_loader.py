@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from types import TracebackType
 from typing import Any, Self
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from deepagents_hermes.config import MCPServerConfig
+from deepagents_hermes.config import HermesConfig, MCPServerConfig
 
 
 def build_mcp_connections(servers: Mapping[str, MCPServerConfig]) -> dict[str, dict[str, Any]]:
@@ -79,3 +80,18 @@ class MCPLoader:
         else:
             client = MultiServerMCPClient(connections)
         return await client.get_tools()
+
+
+@asynccontextmanager
+async def open_mcp_tools(
+    config: HermesConfig,
+    *,
+    loader_cls: Callable[[dict[str, MCPServerConfig]], Any] = MCPLoader,
+) -> AsyncIterator[list[BaseTool]]:
+    """Load MCP tools when `mcp_servers` is configured and `mcp` or `full` is enabled."""
+    enabled = set(config.toolsets.enabled)
+    if config.mcp_servers and ("mcp" in enabled or "full" in enabled):
+        async with loader_cls(config.mcp_servers) as mcp_loader:
+            yield list(await mcp_loader.load_tools())
+            return
+    yield []

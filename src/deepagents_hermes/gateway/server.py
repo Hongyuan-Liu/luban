@@ -8,7 +8,6 @@ import os
 import secrets
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +30,7 @@ from deepagents_hermes.runtime import (
     TurnError,
 )
 from deepagents_hermes.storage import SessionArchive, open_checkpointer
-from deepagents_hermes.tools import MCPLoader
+from deepagents_hermes.tools import MCPLoader, open_mcp_tools
 
 
 class ChatRequest(BaseModel):
@@ -261,14 +260,10 @@ async def serve_web_workbench(
     bind_port = port if port is not None else config.gateway.port
     bearer_token = os.environ.get(config.gateway.bearer_token_env) or None
 
-    async with AsyncExitStack() as stack:
-        checkpointer = await stack.enter_async_context(open_checkpointer(paths.checkpoints_db))
-        enabled = set(config.toolsets.enabled)
-        if config.mcp_servers and ("mcp" in enabled or "full" in enabled):
-            mcp_loader = await stack.enter_async_context(MCPLoader(config.mcp_servers))
-            mcp_tools = list(await mcp_loader.load_tools())
-        else:
-            mcp_tools = []
+    async with (
+        open_checkpointer(paths.checkpoints_db) as checkpointer,
+        open_mcp_tools(config, loader_cls=MCPLoader) as mcp_tools,
+    ):
         archive = SessionArchive(paths.archive_db)
         runtime = AgentSessionRuntime(
             config,

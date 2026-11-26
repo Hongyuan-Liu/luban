@@ -1,4 +1,4 @@
-"""Session-frozen context discovery, personality, and prompt-injection scanning middleware."""
+"""Session-frozen context discovery and prompt-injection scanning middleware."""
 
 from __future__ import annotations
 

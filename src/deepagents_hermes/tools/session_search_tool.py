@@ -25,7 +25,6 @@ def create_session_search_tool(
         around_message_id: int | None = None,
         limit: int | None = None,
         window: int = 5,
-        include_cron: bool = True,
         exclude_current_thread: bool = True,
         config: RunnableConfig = DEFAULT_TOOL_CONFIG,
     ) -> str:
@@ -80,7 +79,7 @@ def create_session_search_tool(
             )
 
         effective_limit = 10 if limit is None else limit
-        sessions = archive.browse_sessions(limit=effective_limit, include_cron=include_cron)
+        sessions = archive.browse_sessions(limit=effective_limit, include_cron=False)
         return json.dumps(
             {
                 "success": True,

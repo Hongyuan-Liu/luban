@@ -28,11 +28,15 @@ from deepagents_hermes.gateway.providers import (
 )
 from deepagents_hermes.memory import ENTRY_DELIMITER
 from deepagents_hermes.runtime import AgentSessionRuntime
-from deepagents_hermes.skills import SkillManager
+from deepagents_hermes.skills import (
+    DEFAULT_SKILLS_DIR,
+    SkillManager,
+    discover_all_skills,
+    read_skill_across_dirs,
+)
 from deepagents_hermes.storage import SessionArchive
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-_DEFAULT_SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills" / "defaults"
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _STATIC_MIME: dict[str, str] = {
     ".css": "text/css; charset=utf-8",
@@ -146,27 +150,47 @@ def _serialized_len(entries: list[str]) -> int:
     return len(ENTRY_DELIMITER.join(entries))
 
 
-def _collect_skills(user_skills_dir: Path) -> list[dict[str, Any]]:
-    seen: dict[str, dict[str, Any]] = {}
-    if _DEFAULT_SKILLS_DIR.is_dir():
-        for item in SkillManager(_DEFAULT_SKILLS_DIR).list_skills():
-            seen[item["name"]] = {**item, "source": "builtin"}
-    if user_skills_dir.is_dir():
-        for item in SkillManager(user_skills_dir).list_skills():
-            seen[item["name"]] = {**item, "source": "user"}
-    return [seen[name] for name in sorted(seen)]
+def _apply_and_persist_model(
+    runtime: AgentSessionRuntime,
+    model_cfg: ModelConfig,
+    *,
+    env_var: str | None = None,
+    raw_secret: str | None = None,
+) -> ModelConfig:
+    """Hot-reload `runtime` with `model_cfg`, persist `.env` secret (if given) and `config.yaml`."""
+    prev_env_val: str | None = None
+    env_existed = False
+    if raw_secret and env_var:
+        env_existed = env_var in os.environ
+        prev_env_val = os.environ.get(env_var)
+        os.environ[env_var] = raw_secret
 
+    try:
+        applied = runtime.update_model_config(model_cfg)
+    except Exception as exc:
+        if raw_secret and env_var:
+            if env_existed and prev_env_val is not None:
+                os.environ[env_var] = prev_env_val
+            else:
+                os.environ.pop(env_var, None)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"模型热切换失败：{exc}",
+        ) from exc
 
-def _read_skill_body(name: str, user_skills_dir: Path) -> tuple[str, str] | None:
-    if user_skills_dir.is_dir():
-        content = SkillManager(user_skills_dir).read_skill(name)
-        if content is not None:
-            return ("user", content)
-    if _DEFAULT_SKILLS_DIR.is_dir():
-        content = SkillManager(_DEFAULT_SKILLS_DIR).read_skill(name)
-        if content is not None:
-            return ("builtin", content)
-    return None
+    try:
+        paths = runtime.paths
+        if raw_secret and env_var:
+            set_env_secret(paths, env_var, raw_secret)
+        persisted = load_config(paths).model_copy(update={"model": applied})
+        save_config(paths, persisted)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"模型已热生效，但写入配置文件失败：{exc}",
+        ) from exc
+
+    return applied
 
 
 def _memory_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
@@ -285,7 +309,11 @@ def mount_web_ui(
     async def inspector_status() -> dict[str, Any]:
         cfg = runtime.config
         usage = archive.get_usage_totals()
-        skills = _collect_skills(runtime.paths.skills_dir)
+        skills = discover_all_skills(
+            runtime.paths.skills_dir,
+            extra_dirs=cfg.skills.extra_dirs,
+            disabled=cfg.skills.disabled,
+        )
         return {
             "model": cfg.model.primary,
             "fallbacks": list(cfg.model.fallbacks),
@@ -304,7 +332,6 @@ def mount_web_ui(
 
     @app.put("/v1/model", dependencies=auth_dep)
     async def update_model_config(req: ModelUpdateRequest) -> dict[str, Any]:
-        paths = runtime.paths
         env_var = req.api_key_env.strip() if req.api_key_env else None
         raw_secret = req.api_key_value.strip() if req.api_key_value else None
         if env_var and not _ENV_KEY_RE.match(env_var):
@@ -323,13 +350,6 @@ def mount_web_ui(
                 detail="API Key 不能包含换行符。",
             )
 
-        prev_env_val: str | None = None
-        env_existed = False
-        if raw_secret and env_var:
-            env_existed = env_var in os.environ
-            prev_env_val = os.environ.get(env_var)
-            os.environ[env_var] = raw_secret
-
         new_model_cfg = ModelConfig(
             primary=req.primary.strip(),
             fallbacks=[fb.strip() for fb in req.fallbacks if fb.strip()],
@@ -339,30 +359,12 @@ def mount_web_ui(
             max_tokens=req.max_tokens,
             reasoning_effort=req.reasoning_effort.strip() if req.reasoning_effort else None,
         )
-        try:
-            applied = runtime.update_model_config(new_model_cfg)
-        except Exception as exc:
-            if raw_secret and env_var:
-                if env_existed and prev_env_val is not None:
-                    os.environ[env_var] = prev_env_val
-                else:
-                    os.environ.pop(env_var, None)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"模型热切换失败：{exc}",
-            ) from exc
-
-        try:
-            if raw_secret and env_var:
-                set_env_secret(paths, env_var, raw_secret)
-            persisted = load_config(paths).model_copy(update={"model": applied})
-            save_config(paths, persisted)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"模型已热生效，但写入配置文件失败：{exc}",
-            ) from exc
-
+        applied = _apply_and_persist_model(
+            runtime,
+            new_model_cfg,
+            env_var=env_var,
+            raw_secret=raw_secret,
+        )
         return {"message": f"模型配置已保存并热切换为 {applied.primary}", **_model_payload(runtime)}
 
     @app.get("/v1/providers", dependencies=auth_dep)
@@ -486,19 +488,9 @@ def mount_web_ui(
             max_tokens=req.max_tokens,
             reasoning_effort=req.reasoning_effort.strip() if req.reasoning_effort else None,
         )
-        try:
-            applied = runtime.update_model_config(new_model_cfg)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"模型热切换失败：{exc}",
-            ) from exc
-
+        _apply_and_persist_model(runtime, new_model_cfg)
         if model_id not in entry.models:
             store.update_provider(provider_id, models=[*entry.models, model_id])
-        paths = runtime.paths
-        persisted = load_config(paths).model_copy(update={"model": applied})
-        save_config(paths, persisted)
         return {
             "message": f"已切换到 {entry.name} / {model_id}",
             **_providers_payload(runtime, store),
@@ -546,12 +538,20 @@ def mount_web_ui(
 
     @app.get("/v1/skills", dependencies=auth_dep)
     async def inspector_skills() -> dict[str, Any]:
-        skills = _collect_skills(runtime.paths.skills_dir)
+        skills = discover_all_skills(
+            runtime.paths.skills_dir,
+            extra_dirs=runtime.config.skills.extra_dirs,
+            disabled=runtime.config.skills.disabled,
+        )
         return {"skills": skills}
 
     @app.get("/v1/skills/{name}", dependencies=auth_dep)
     async def inspector_skill_detail(name: str) -> dict[str, Any]:
-        found = _read_skill_body(name, runtime.paths.skills_dir)
+        found = read_skill_across_dirs(
+            name,
+            runtime.paths.skills_dir,
+            extra_dirs=runtime.config.skills.extra_dirs,
+        )
         if found is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -587,7 +587,7 @@ def mount_web_ui(
     async def delete_skill(name: str) -> dict[str, Any]:
         manager = runtime.bundle.skill_manager
         if manager.read_skill(name) is None:
-            if _DEFAULT_SKILLS_DIR.is_dir() and SkillManager(_DEFAULT_SKILLS_DIR).read_skill(name):
+            if DEFAULT_SKILLS_DIR.is_dir() and SkillManager(DEFAULT_SKILLS_DIR).read_skill(name):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Built-in skill '{name}' cannot be deleted.",

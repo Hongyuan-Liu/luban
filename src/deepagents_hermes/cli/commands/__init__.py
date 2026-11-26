@@ -1,24 +1,19 @@
-"""Shared CLI context, secret-loading helpers, and subcommand exports."""
+"""Shared CLI context and secret-loading helpers."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
 
 import click
-from langchain_core.tools import BaseTool
 
 from deepagents_hermes.config import (
     HermesConfig,
     HermesPaths,
-    MCPServerConfig,
     load_env_secrets,
     resolve_paths,
 )
-from deepagents_hermes.tools import MCPLoader
+from deepagents_hermes.tools import open_mcp_tools
 
 
 @dataclass(slots=True)
@@ -37,7 +32,7 @@ def get_cli_context(ctx: click.Context) -> CliContext:
 
 
 def apply_env_secrets(paths: HermesPaths) -> dict[str, str]:
-    """Load profile `.env` secrets into `os.environ` only for currently unset keys."""
+    """Load `.env` secrets into `os.environ` only for currently unset keys."""
     secrets = load_env_secrets(paths)
     for key, value in secrets.items():
         if key not in os.environ:
@@ -52,21 +47,6 @@ def with_model_override(config: HermesConfig, model_spec: str | None) -> HermesC
     return config.model_copy(
         update={"model": config.model.model_copy(update={"primary": model_spec.strip()})}
     )
-
-
-@asynccontextmanager
-async def open_mcp_tools(
-    config: HermesConfig,
-    *,
-    loader_cls: Callable[[dict[str, MCPServerConfig]], Any] = MCPLoader,
-) -> AsyncIterator[list[BaseTool]]:
-    """Load MCP tools when `mcp_servers` is configured and `mcp` or `full` is enabled."""
-    enabled = set(config.toolsets.enabled)
-    if config.mcp_servers and ("mcp" in enabled or "full" in enabled):
-        async with loader_cls(config.mcp_servers) as mcp_loader:
-            yield list(await mcp_loader.load_tools())
-            return
-    yield []
 
 
 __all__ = [
