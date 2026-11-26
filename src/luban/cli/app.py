@@ -25,7 +25,6 @@ from luban.cli.commands.inspect_cmd import (
 )
 from luban.cli.repl import run_repl
 from luban.config import load_config, resolve_paths, setup_logging
-from luban.gateway import serve_web_workbench
 from luban.runtime import (
     AgentSessionRuntime,
     RuntimeEvent,
@@ -39,6 +38,7 @@ from luban.runtime import (
 from luban.runtime.commands import list_resumable_sessions
 from luban.storage import SessionArchive, open_checkpointer
 from luban.tools import MCPLoader
+from luban.web import serve_web_workbench
 
 
 def _resolve_startup_thread_id(

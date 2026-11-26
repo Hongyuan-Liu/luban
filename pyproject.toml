@@ -32,7 +32,7 @@ luban = "luban.cli.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"luban.gateway" = ["static/*"]
+"luban.web" = ["static/*"]
 "luban.skills" = ["defaults/**/*.md"]
 
 [tool.ruff]

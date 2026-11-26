@@ -20,12 +20,6 @@ from luban.config import (
     save_config,
     set_env_secret,
 )
-from luban.gateway.providers import (
-    ProviderProtocol,
-    ProviderStore,
-    fetch_remote_models,
-    split_model_spec,
-)
 from luban.memory import ENTRY_DELIMITER
 from luban.runtime import AgentSessionRuntime
 from luban.skills import (
@@ -35,6 +29,12 @@ from luban.skills import (
     read_skill_across_dirs,
 )
 from luban.storage import SessionArchive
+from luban.web.providers import (
+    ProviderProtocol,
+    ProviderStore,
+    fetch_remote_models,
+    split_model_spec,
+)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")

@@ -10,9 +10,9 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 from luban.config import HermesConfig, resolve_paths
-from luban.gateway import create_web_app
 from luban.runtime import AgentSessionRuntime
 from luban.storage import SessionArchive, open_checkpointer
+from luban.web import create_web_app
 from tests.conftest import ScriptedFakeChatModel
 
 

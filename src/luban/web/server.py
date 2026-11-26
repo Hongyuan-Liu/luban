@@ -18,7 +18,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
 from luban.config import HermesConfig, HermesPaths
-from luban.gateway.web_ui import mount_web_ui
 from luban.runtime import (
     AgentSessionRuntime,
     RuntimeEvent,
@@ -31,6 +30,7 @@ from luban.runtime import (
 )
 from luban.storage import SessionArchive, open_checkpointer
 from luban.tools import MCPLoader, open_mcp_tools
+from luban.web.web_ui import mount_web_ui
 
 
 class ChatRequest(BaseModel):
