@@ -2,12 +2,17 @@
 
 本指南面向日常使用者与开发者，覆盖 **Web 工作台**、**命令行 REPL / 单次任务**、**模型与密钥配置**、**记忆 / 技能 / 检索 / Cron / MCP** 以及 **常见排查**，所有命令均可直接复制运行。
 
-> **环境约定**：本仓库自带 `.venv`（Python 3.13），以下命令统一使用 `.venv/bin/python -m deepagents_hermes`。
-> 若希望简写为 `dhermes`，可先执行一次可编辑安装：
+> **环境激活（推荐先执行一次）**：本仓库自带 `.venv`（Python 3.13），在仓库根目录直接激活即可：
 > ```bash
-> .venv/bin/pip install --no-build-isolation --no-deps -e .
+> source .venv/bin/activate
+>
+> # 若终端默认导出了 ALL_PROXY=socks5://...（而 .venv 未装 socksio），取消即可
+> unset ALL_PROXY all_proxy
+>
+> # 可选：设置简写别名（附带 PYTHONSAFEPATH=1 避免工作区同名包冲突）
+> alias dhermes='PYTHONSAFEPATH=1 python -m deepagents_hermes'
 > ```
-> 若你的终端默认导出了 `ALL_PROXY=socks5://...`（而 `.venv` 未安装 `socksio`），在需要联网调用模型或启动网关的命令前加上 `ALL_PROXY= all_proxy=` 即可。
+> 激活后，下文所有 `.venv/bin/python -m deepagents_hermes` 命令均可直接简写为 `python -m deepagents_hermes` 或 `dhermes`。
 
 ---
 
