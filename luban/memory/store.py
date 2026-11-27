@@ -254,6 +254,12 @@ class CuratedMemoryStore:
             return {"memory": "", "user": ""}
         return dict(self._frozen_snapshot)
 
+    def read_entries(self, target: MemoryTarget) -> list[str]:
+        """Return a copy of the current entries for *target* (`memory` or `user`)."""
+        if not self._initialized[target]:
+            self.load_from_disk()
+        return list(self._entries[target])
+
     def reset_turn_failures(self) -> None:
         """Reset the per-turn failure cap counter."""
         self._turn_failures = 0

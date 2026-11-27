@@ -24,18 +24,18 @@
     addCard.className = 'card';
     addCard.innerHTML = `
       <div class="card-head">
-        <span class="card-title">＋ 新增长期记忆</span>
-        <span class="badge ${mem.enabled ? 'badge-user' : 'badge-warn'}">${mem.enabled ? '已启用' : '已关闭'}</span>
+        <span class="card-title">新增长期记忆</span>
+        <span class="badge">${mem.enabled ? '已启用' : '已关闭'}</span>
       </div>
       <div class="form-grid">
-        <div class="form-row">
-          <select id="mem-add-target" class="select" style="width:130px;">
+        <textarea id="mem-add-content" class="textarea" rows="2" placeholder="输入简洁的事实、偏好或环境约定..."></textarea>
+        <div class="form-row" style="justify-content:space-between;">
+          <select id="mem-add-target" class="select" style="width:128px;">
             <option value="memory">MEMORY.md</option>
             <option value="user">USER.md</option>
           </select>
-          <button id="mem-add-submit" class="btn btn-primary" style="flex:1;">写入记忆</button>
+          <button id="mem-add-submit" class="btn">写入</button>
         </div>
-        <textarea id="mem-add-content" class="textarea" rows="2" placeholder="输入简洁的事实、偏好或环境约定（经过安全扫描与文件锁保护）..."></textarea>
       </div>
     `;
     container.appendChild(addCard);
@@ -152,8 +152,8 @@
     const head = document.createElement('div');
     head.className = 'form-row';
     head.innerHTML = `
-      <input id="skill-filter" class="input" type="search" placeholder="筛选技能名称或描述..." />
-      <button id="new-skill-btn" class="btn btn-primary" style="white-space:nowrap;">＋ 新建</button>
+      <input id="skill-filter" class="input" type="search" placeholder="筛选技能..." />
+      <button id="new-skill-btn" class="btn" style="white-space:nowrap;">＋ 新建</button>
     `;
     container.appendChild(head);
     head.querySelector('#new-skill-btn').onclick = () => openCreateSkillModal();
@@ -177,10 +177,10 @@
         card.className = 'card';
         card.innerHTML = `
           <div class="card-head">
-            <span class="card-title" style="font-family:var(--font-mono);">${MD.escapeHtml(s.name)}</span>
+            <span class="card-title">${MD.escapeHtml(s.name)}</span>
             <span class="badge ${s.source === 'user' ? 'badge-user' : 'badge-builtin'}">${s.source === 'user' ? '用户' : '内置'}</span>
           </div>
-          <div class="entry-text" style="color:var(--text-dim);">${MD.escapeHtml(s.description || '无描述')}</div>
+          <div class="inspector-subtext">${MD.escapeHtml(s.description || '无描述')}</div>
           <div class="entry-actions">
             <button class="btn btn-sm" data-act="use">在对话中使用</button>
             <button class="btn btn-sm" data-act="edit">查看 / 编辑</button>

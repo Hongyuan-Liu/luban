@@ -197,6 +197,19 @@ class AgentSessionRuntime:
         self.bundle = new_bundle
         return normalized
 
+    def set_approval_mode(
+        self,
+        mode: Literal["prompt", "auto_allow", "deny_dangerous"],
+    ) -> str:
+        """Hot-reload the agent graph with a new Shell command approval mode."""
+        self._approval_mode_override = mode
+        self.bundle = self._build_bundle(
+            self.config,
+            self._model_override,
+            previous_bundle=self.bundle,
+        )
+        return self.bundle.approval_policy.approval_mode
+
     async def handle_slash_command(self, thread_id: str, raw_input: str) -> SlashCommandResult:
         """Parse and execute a slash command against this runtime."""
         return await dispatch_slash_command(self, thread_id, raw_input)
@@ -352,7 +365,7 @@ class AgentSessionRuntime:
             return "Nothing to retry.", None
         return msg, prompt
 
-    async def compress_thread(self, thread_id: str) -> str:
+    async def compress_thread(self, thread_id: str, *, focus: str | None = None) -> str:
         """Unconditionally summarize `thread_id` into `_summarization_event` and split archive."""
         return await compress_thread_on_graph(
             self.bundle.graph,
@@ -361,7 +374,48 @@ class AgentSessionRuntime:
             self._model_override,
             self.current_model_name(),
             thread_id,
+            focus=focus,
         )
+
+    async def inspect_context(self, thread_id: str) -> dict[str, Any]:
+        """Return a structured breakdown of the active thread's context window usage."""
+        from langchain_core.messages.utils import count_tokens_approximately
+
+        from luban.runtime._state_ops import _effective_messages_for_summary
+
+        run_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+        state = await self.bundle.graph.aget_state(run_cfg)
+        values = state.values if isinstance(state.values, Mapping) else {}
+        messages = list(values.get("messages") or [])
+        raw_prev = values.get("_summarization_event")
+        prev_event = raw_prev if isinstance(raw_prev, Mapping) else None
+        effective, _ = (
+            _effective_messages_for_summary(messages, prev_event) if messages else ([], False)
+        )
+        pinned = list(values.get("pinned_skills") or [])
+
+        mem_store = self.bundle.memory_store
+        mem_entries = mem_store.read_entries("memory")
+        user_entries = mem_store.read_entries("user")
+        mem_chars = len("\n".join(mem_entries))
+        user_chars = len("\n".join(user_entries))
+
+        return {
+            "thread_id": thread_id,
+            "total_messages": len(messages),
+            "effective_messages": len(effective),
+            "approx_tokens": count_tokens_approximately(effective) if effective else 0,
+            "has_summary": prev_event is not None,
+            "pinned_skills": pinned,
+            "skills_count": len(self.discover_skills()),
+            "memory_entries": len(mem_entries),
+            "memory_chars": mem_chars,
+            "memory_limit": self.config.memory.memory_char_limit,
+            "user_entries": len(user_entries),
+            "user_chars": user_chars,
+            "user_limit": self.config.memory.user_char_limit,
+            "auto_compact_threshold": self.config.context.auto_compact_threshold,
+        }
 
 
 __all__ = ["AgentSessionRuntime"]

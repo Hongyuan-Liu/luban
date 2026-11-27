@@ -1,63 +1,46 @@
-/* DeepAgents-Hermes Workbench Client */
+/* Luban (鲁班) Workbench Core Client (State, API, Chat Stream, Bootstrap) */
 (function () {
   'use strict';
 
   const MD = window.HermesMarkdown;
   const STORAGE_KEYS = {
-    theme: 'dh_theme',
+    theme: 'dh_theme_agy',
     token: 'dh_bearer_token',
-    chats: 'dh_local_chats_v1',
-    activeChat: 'dh_active_chat_v1',
+    activeChat: 'dh_active_chat_v2',
   };
 
-  const SLASH_COMMANDS = [
-    { cmd: '/new', desc: '开启新上下文线程并归档当前段' },
-    { cmd: '/resume', desc: '查看并恢复最近的历史会话（/resume 1 或 /resume last）' },
-    { cmd: '/compress', desc: '压缩当前对话历史并切分归档' },
-    { cmd: '/usage', desc: '查看当前会话与历史累计 Token 用量' },
-    { cmd: '/undo', desc: '撤销上一轮对话状态' },
-    { cmd: '/retry', desc: '重发刚才被撤销的问题' },
-    { cmd: '/skills', desc: '列出全部可用内置与用户技能' },
-    { cmd: '/stop', desc: '取消当前正在执行的轮次' },
-    { cmd: '/help', desc: '显示可用斜杠命令说明' },
-  ];
+  const ICON_SUN =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+  const ICON_MOON =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
-  const QUICK_PROMPTS = [
-    {
-      title: '🧠 检查当前记忆与画像',
-      desc: '让 Agent 总结已保存的长期记忆与用户偏好',
-      prompt: '请总结你目前记住的关于我以及当前项目的长期记忆。',
-    },
-    {
-      title: '🛠️ 查看已装配技能',
-      desc: '列出所有可用技能并说明何时触发',
-      prompt: '/skills',
-    },
-    {
-      title: '📊 查看 Token 与缓存统计',
-      desc: '检查当前会话与历史归档的 Token 消耗',
-      prompt: '/usage',
-    },
-    {
-      title: '📁 分析当前工作区结构',
-      desc: '调用只读工具浏览项目文件并给出架构概览',
-      prompt: '请列出当前工作区的主要目录结构，并用表格简要说明各模块职责。',
-    },
-  ];
+  function makeDraftId() {
+    return `web-${Math.random().toString(36).slice(2, 10)}`;
+  }
 
-  const PROTOCOL_LABELS = {
-    openai: 'OpenAI 兼容',
-    anthropic: 'Anthropic',
-    google_genai: 'Google Gemini',
-  };
+  function makeDraftChat(id = makeDraftId()) {
+    return {
+      id,
+      title: '新对话',
+      source: 'web',
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      messageCount: 0,
+      persisted: false,
+      archived: false,
+      loaded: true,
+      messages: [],
+    };
+  }
+
+  const initialDraft = makeDraftChat(localStorage.getItem(STORAGE_KEYS.activeChat) || makeDraftId());
 
   const state = {
     token: localStorage.getItem(STORAGE_KEYS.token) || '',
-    theme: localStorage.getItem(STORAGE_KEYS.theme) || 'dark',
+    theme: localStorage.getItem(STORAGE_KEYS.theme) || 'light',
     activeTab: 'memory',
-    chats: loadLocalChats(),
-    activeChatId: localStorage.getItem(STORAGE_KEYS.activeChat) || 'web-default',
-    archivedSessions: [],
+    chats: { [initialDraft.id]: initialDraft },
+    activeChatId: initialDraft.id,
     statusData: null,
     providersData: null,
     selectedProviderId: null,
@@ -67,29 +50,13 @@
     abortController: null,
     slashMatches: [],
     slashIndex: 0,
+    attachedPaths: [],
+    attachedFiles: [],
+    workspaceFilesCache: [],
   };
 
-  if (!state.chats[state.activeChatId]) {
-    state.chats[state.activeChatId] = {
-      id: state.activeChatId,
-      title: '默认对话',
-      createdAt: Date.now(),
-      messages: [],
-    };
-    saveLocalChats();
-  }
-
-  function loadLocalChats() {
+  function saveActiveChatId() {
     try {
-      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.chats) || '{}');
-      if (parsed && typeof parsed === 'object') return parsed;
-    } catch (_) {}
-    return {};
-  }
-
-  function saveLocalChats() {
-    try {
-      localStorage.setItem(STORAGE_KEYS.chats, JSON.stringify(state.chats));
       localStorage.setItem(STORAGE_KEYS.activeChat, state.activeChatId);
     } catch (_) {}
   }
@@ -101,7 +68,7 @@
     state.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem(STORAGE_KEYS.theme, theme);
-    $('theme-btn').textContent = theme === 'dark' ? '☀️' : '🌙';
+    $('theme-btn').innerHTML = theme === 'dark' ? ICON_SUN : ICON_MOON;
   }
 
   function toast(message, type = 'info') {
@@ -139,7 +106,7 @@
     $('modal-backdrop').classList.remove('open');
   }
 
-  // ---------- API Helper ----------
+  // ---------- API Helper & Formatters ----------
   function authHeaders(extra = {}) {
     const h = { ...extra };
     if (state.token.trim()) {
@@ -194,95 +161,29 @@
     }
   }
 
-  // ---------- Sidebar (Local Chats + Archived Sessions) ----------
-  function renderSidebar() {
-    const container = $('session-list');
-    const q = ($('sidebar-filter').value || '').trim().toLowerCase();
-    container.innerHTML = '';
-
-    const localLabel = document.createElement('div');
-    localLabel.className = 'sidebar-section-label';
-    localLabel.textContent = 'Web 工作台对话';
-    container.appendChild(localLabel);
-
-    const localList = Object.values(state.chats).sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
-    localList
-      .filter((c) => !q || c.title.toLowerCase().includes(q) || c.id.toLowerCase().includes(q))
-      .forEach((chat) => {
-        const el = document.createElement('div');
-        el.className = `chat-item ${chat.id === state.activeChatId ? 'active' : ''}`;
-        el.innerHTML = `
-          <div class="chat-item-top">
-            <span class="chat-item-title">${MD.escapeHtml(chat.title)}</span>
-            <span class="badge">${chat.messages.length}</span>
-          </div>
-          <div class="chat-item-meta">
-            <span>${MD.escapeHtml(chat.id)}</span>
-            <span>${fmtTime(chat.updatedAt || chat.createdAt)}</span>
-          </div>
-        `;
-        el.onclick = () => {
-          state.activeChatId = chat.id;
-          saveLocalChats();
-          renderSidebar();
-          renderMessages();
-        };
-        container.appendChild(el);
-      });
-
-    if (state.archivedSessions.length > 0) {
-      const archLabel = document.createElement('div');
-      archLabel.className = 'sidebar-section-label';
-      archLabel.textContent = '最近归档会话 (只读预览)';
-      container.appendChild(archLabel);
-
-      state.archivedSessions
-        .filter((s) => !q || (s.title || '').toLowerCase().includes(q) || (s.session_id || '').toLowerCase().includes(q))
-        .slice(0, 15)
-        .forEach((sess) => {
-          const el = document.createElement('div');
-          el.className = 'chat-item';
-          el.innerHTML = `
-            <div class="chat-item-top">
-              <span class="chat-item-title">${MD.escapeHtml(sess.title || sess.session_id)}</span>
-              <span class="badge">${MD.escapeHtml(sess.source || 'cli')}</span>
-            </div>
-            <div class="chat-item-meta">
-              <span>${sess.message_count || 0} 条消息</span>
-              <span>${fmtTime(sess.started_at)}</span>
-            </div>
-          `;
-          el.onclick = () => window.DH.openSessionTranscriptModal(sess.session_id);
-          container.appendChild(el);
-        });
-    }
-  }
-
-  function createNewChat() {
-    const shortId = Math.random().toString(36).slice(2, 8);
-    const id = `web-${shortId}`;
-    state.chats[id] = {
-      id,
-      title: `新对话 ${shortId}`,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      messages: [],
-    };
-    state.activeChatId = id;
-    saveLocalChats();
-    renderSidebar();
-    renderMessages();
-    $('chat-input').focus();
+  function tsToMs(ts) {
+    if (!ts) return 0;
+    if (typeof ts === 'number') return ts;
+    const ms = Date.parse(ts);
+    return Number.isNaN(ms) ? 0 : ms;
   }
 
   // ---------- Center Chat Rendering ----------
   function getActiveChat() {
-    return state.chats[state.activeChatId];
+    return window.DH.ensureActiveChat();
+  }
+
+  function getTimeGreeting() {
+    const h = new Date().getHours();
+    if (h < 6) return '夜深了';
+    if (h < 12) return '早上好';
+    if (h < 18) return '下午好';
+    return '晚上好';
   }
 
   function renderMessages() {
     const chat = getActiveChat();
-    $('active-chat-label').textContent = `${chat.title} (${chat.id})`;
+    $('active-chat-label').textContent = chat.title || '新对话';
     const container = $('messages');
     container.innerHTML = '';
 
@@ -290,27 +191,10 @@
       const welcome = document.createElement('div');
       welcome.className = 'welcome-card';
       welcome.innerHTML = `
-        <div class="welcome-badge">Luban · 鲁班工作台</div>
-        <h2 class="welcome-title">今天想一起构建或探索什么？</h2>
-        <p class="welcome-sub">
-          支持实时 SSE 流式输出、Markdown 与代码高亮、可折叠工具调用时间线，以及右侧实时记忆 / 技能 / FTS5 归档 / 定时任务管理。
-        </p>
-        <div class="prompt-grid">
-          ${QUICK_PROMPTS.map(
-            (p, idx) => `
-            <div class="prompt-card" data-pidx="${idx}">
-              <div class="prompt-card-title">${MD.escapeHtml(p.title)}</div>
-              <div class="prompt-card-desc">${MD.escapeHtml(p.desc)}</div>
-            </div>`
-          ).join('')}
-        </div>
+        <img class="welcome-logo" src="/static/logo.png?v=29" alt="Luban" width="64" height="64" />
+        <h2 class="welcome-title">${getTimeGreeting()}，今天想一起打造什么？</h2>
+        <p class="welcome-sub">输入消息开始对话，或输入 <code>/</code> 呼出命令与技能</p>
       `;
-      welcome.querySelectorAll('.prompt-card').forEach((card) => {
-        card.onclick = () => {
-          const item = QUICK_PROMPTS[Number(card.dataset.pidx)];
-          if (item) sendChatMessage(item.prompt);
-        };
-      });
       container.appendChild(welcome);
       return;
     }
@@ -321,40 +205,115 @@
     container.scrollTop = container.scrollHeight;
   }
 
-  function buildMessageRow(msg) {
+  function buildMessageRow(msg, { animate = false } = {}) {
     const row = document.createElement('div');
-    row.className = `msg-row ${msg.role}`;
+    row.className = `msg-row ${msg.role}${animate ? ' msg-enter' : ''}`;
 
     const avatar = document.createElement('div');
     avatar.className = 'msg-avatar';
-    avatar.textContent = msg.role === 'user' ? '你' : msg.role === 'assistant' ? 'H' : '!';
+    if (msg.role === 'assistant') {
+      avatar.innerHTML = '<img class="msg-avatar-logo" src="/static/logo.png?v=29" alt="Luban" width="28" height="28" />';
+    } else {
+      avatar.textContent = msg.role === 'user' ? '你' : '!';
+    }
 
     const col = document.createElement('div');
     col.className = 'msg-col';
 
-    if (msg.tools && msg.tools.length) {
-      const stack = document.createElement('div');
-      stack.className = 'tools-stack';
-      msg.tools.forEach((t) => {
-        stack.appendChild(buildToolCard(t));
-      });
-      col.appendChild(stack);
+    row.appendChild(avatar);
+    row.appendChild(col);
+    syncMessageColumn(col, msg);
+    return row;
+  }
+
+  function syncMessageColumn(col, msg) {
+    if (msg.role === 'user') {
+      if (msg.attachments && msg.attachments.length) {
+        let attWrap = col.querySelector(':scope > .msg-attachments');
+        if (!attWrap) {
+          attWrap = document.createElement('div');
+          attWrap.className = 'msg-attachments';
+          col.insertBefore(attWrap, col.firstChild);
+        }
+        attWrap.innerHTML = msg.attachments
+          .map((label) => `<span class="msg-att-chip">${MD.escapeHtml(label)}</span>`)
+          .join('');
+      }
+      let bubble = col.querySelector(':scope > .msg-bubble');
+      if (!bubble) {
+        bubble = document.createElement('div');
+        bubble.className = 'msg-bubble';
+        col.appendChild(bubble);
+      }
+      bubble.textContent = msg.text || '';
+      syncMessageFooter(col, msg);
+      return;
     }
 
-    const bubble = document.createElement('div');
-    bubble.className = 'msg-bubble';
-    if (msg.role === 'user') {
-      bubble.textContent = msg.text || '';
-    } else {
-      bubble.innerHTML = MD.render(msg.text || (msg.streaming ? '' : '（空回复）'));
-      if (msg.streaming) {
-        const cursor = document.createElement('span');
-        cursor.className = 'typing-cursor';
-        bubble.appendChild(cursor);
+    if (msg.tools && msg.tools.length) {
+      let stack = col.querySelector(':scope > .tools-stack');
+      if (!stack) {
+        stack = document.createElement('div');
+        stack.className = 'tools-stack';
+        col.insertBefore(stack, col.firstChild);
+      }
+      msg.tools.forEach((t, idx) => {
+        let card = stack.children[idx];
+        if (!card) {
+          card = buildToolCard(t);
+          stack.appendChild(card);
+        } else {
+          updateToolCard(card, t);
+        }
+      });
+    }
+
+    const hasText = Boolean(msg.text && msg.text.length > 0);
+    const existingThinking = col.querySelector(':scope > .thinking-indicator');
+    let bubble = col.querySelector(':scope > .msg-bubble');
+
+    if (msg.streaming && !hasText) {
+      if (bubble) bubble.remove();
+      if (!msg.tools || !msg.tools.length) {
+        if (!existingThinking) {
+          const thinking = document.createElement('div');
+          thinking.className = 'thinking-indicator';
+          thinking.innerHTML =
+            '<span class="thinking-dots"><span></span><span></span><span></span></span><span>思考中…</span>';
+          col.appendChild(thinking);
+        }
+      } else if (existingThinking) {
+        existingThinking.remove();
+      }
+    } else if (hasText || !msg.tools || !msg.tools.length) {
+      if (existingThinking) existingThinking.remove();
+      if (!bubble) {
+        bubble = document.createElement('div');
+        bubble.className = 'msg-bubble';
+        const footer = col.querySelector(':scope > .msg-footer');
+        col.insertBefore(bubble, footer || null);
+      }
+      const renderedHtml = MD.render(msg.text || '（空回复）');
+      if (
+        bubble.dataset.renderedText !== (msg.text || '') ||
+        Boolean(msg.streaming) !== (bubble.dataset.streaming === '1')
+      ) {
+        bubble.innerHTML = renderedHtml + (msg.streaming ? '<span class="typing-cursor"></span>' : '');
+        bubble.dataset.renderedText = msg.text || '';
+        bubble.dataset.streaming = msg.streaming ? '1' : '0';
       }
     }
-    col.appendChild(bubble);
 
+    syncMessageFooter(col, msg);
+  }
+
+  function syncMessageFooter(col, msg) {
+    const existingFooter = col.querySelector(':scope > .msg-footer');
+    if (msg.streaming) {
+      if (existingFooter) existingFooter.remove();
+      return;
+    }
+    if (existingFooter) return;
     const footer = document.createElement('div');
     footer.className = 'msg-footer';
     const timeSpan = document.createElement('span');
@@ -368,30 +327,43 @@
       footer.appendChild(copyBtn);
     }
     col.appendChild(footer);
-
-    row.appendChild(avatar);
-    row.appendChild(col);
-    return row;
   }
 
   function buildToolCard(tool) {
     const details = document.createElement('details');
     details.className = 'tool-card';
+    updateToolCard(details, tool);
+    return details;
+  }
+
+  function updateToolCard(details, tool) {
     const isDone = tool.status === 'done';
     const argsStr = typeof tool.args === 'string' ? tool.args : JSON.stringify(tool.args || {}, null, 2);
     const outStr = tool.result ? String(tool.result) : '';
+    const sig = `${tool.name}|${tool.status}|${outStr.length}`;
+    if (details.dataset.sig === sig) return;
+    details.dataset.sig = sig;
+    const wasOpen = details.open;
     details.innerHTML = `
       <summary>
         <span class="tool-name">⚙ ${MD.escapeHtml(tool.name || 'tool')}</span>
         <span class="tool-badge ${isDone ? 'done' : 'running'}">${isDone ? '完成' : '执行中...'}</span>
       </summary>
       <div class="tool-body">
-        <div class="form-label">参数</div>
-        <pre class="tool-pre">${MD.escapeHtml(argsStr)}</pre>
+        ${argsStr && argsStr !== '{}' ? `<div class="form-label">参数</div><pre class="tool-pre">${MD.escapeHtml(argsStr)}</pre>` : ''}
         ${outStr ? `<div class="form-label">输出</div><pre class="tool-pre">${MD.escapeHtml(outStr.slice(0, 4000))}</pre>` : ''}
       </div>
     `;
-    return details;
+    details.open = wasOpen;
+  }
+
+  function scrollMessagesIfNearBottom(force = false) {
+    const container = $('messages');
+    if (!container) return;
+    const gap = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (force || gap < 140) {
+      container.scrollTop = container.scrollHeight;
+    }
   }
 
   async function copyText(text, okMsg = '已复制到剪贴板') {
@@ -409,7 +381,6 @@
     }
   }
 
-  // Event delegation for code block copy buttons
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('.md-copy-btn');
     if (!btn) return;
@@ -421,7 +392,7 @@
     }, 1500);
   });
 
-  // ---------- Sending Chat & SSE ----------
+  // ---------- Sending Chat & Smooth Zero-Flicker SSE ----------
   function setSendingUI(sending) {
     state.isSending = sending;
     $('send-btn').disabled = sending;
@@ -433,108 +404,154 @@
     if (!text || state.isSending) return;
 
     const chat = getActiveChat();
-    if (!chat.messages.length && !text.startsWith('/')) {
-      chat.title = text.slice(0, 22) + (text.length > 22 ? '…' : '');
+    const wasEmpty = chat.messages.length === 0;
+    if (wasEmpty && !text.startsWith('/')) {
+      chat.title = text.slice(0, 24) + (text.length > 24 ? '…' : '');
+      $('active-chat-label').textContent = chat.title;
     }
-    chat.messages.push({ role: 'user', text, ts: Date.now() });
-    chat.updatedAt = Date.now();
-    $('chat-input').value = '';
-    autoResizeInput();
-    closeSlashMenu();
+    const reqContextPaths = [...state.attachedPaths];
+    const reqAttachedFiles = state.attachedFiles.map((f) => ({ name: f.name, content: f.content }));
+    const attachmentLabels = [
+      ...reqContextPaths.map((p) => (p.endsWith('/') ? `📁 ${p}` : `📄 ${p}`)),
+      ...reqAttachedFiles.map((f) => `📎 ${f.name}`),
+    ];
+    if (reqContextPaths.length || reqAttachedFiles.length) {
+      state.attachedPaths = [];
+      state.attachedFiles = [];
+      window.DH.renderAttachedContextBar();
+    }
 
+    const userMsg = { role: 'user', text, attachments: attachmentLabels, ts: Date.now() };
     const assistantMsg = { role: 'assistant', text: '', tools: [], ts: Date.now(), streaming: true };
-    chat.messages.push(assistantMsg);
-    saveLocalChats();
-    renderSidebar();
-    renderMessages();
+    chat.messages.push(userMsg, assistantMsg);
+    chat.updatedAt = Date.now();
+    chat.messageCount = chat.messages.length;
+
+    $('chat-input').value = '';
+    window.DH.autoResizeInput();
+    window.DH.closeSlashMenu();
+    window.DH.renderSidebar();
+
+    const container = $('messages');
+    const welcome = container.querySelector('.welcome-card');
+    if (welcome) welcome.remove();
+    container.appendChild(buildMessageRow(userMsg, { animate: true }));
+    const assistantRow = buildMessageRow(assistantMsg, { animate: true });
+    const assistantCol = assistantRow.querySelector('.msg-col');
+    container.appendChild(assistantRow);
+    scrollMessagesIfNearBottom(true);
 
     setSendingUI(true);
-    const useStream = $('stream-toggle').checked;
     state.abortController = new AbortController();
 
-    try {
-      if (!useStream) {
-        const data = await apiFetch('/v1/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: chat.id, text, stream: false }),
-          signal: state.abortController.signal,
-        });
-        assistantMsg.text = data.reply || '（空回复）';
-        assistantMsg.streaming = false;
-        saveLocalChats();
-        renderMessages();
+    let rafPending = false;
+    const scheduleAssistantPatch = () => {
+      if (rafPending) return;
+      rafPending = true;
+      const run = () => {
+        rafPending = false;
+        syncMessageColumn(assistantCol, assistantMsg);
+        scrollMessagesIfNearBottom(false);
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(run);
       } else {
-        const res = await fetch('/v1/chat', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ chat_id: chat.id, text, stream: true }),
-          signal: state.abortController.signal,
-        });
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(errText || `HTTP ${res.status}`);
-        }
-        updateConnPill(true, '已连接');
+        run();
+      }
+    };
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
+    try {
+      const res = await fetch('/v1/chat', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          chat_id: chat.id,
+          text,
+          stream: true,
+          context_paths: reqContextPaths,
+          attached_files: reqAttachedFiles,
+        }),
+        signal: state.abortController.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `HTTP ${res.status}`);
+      }
+      updateConnPill(true, '已连接');
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split('\n\n');
-          buffer = frames.pop() || '';
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
 
-          for (const frame of frames) {
-            const dataLine = frame
-              .split('\n')
-              .filter((l) => l.startsWith('data:'))
-              .map((l) => l.slice(5).trim())
-              .join('\n');
-            if (!dataLine) continue;
-            let ev;
-            try {
-              ev = JSON.parse(dataLine);
-            } catch (_) {
-              continue;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() || '';
+
+        let changed = false;
+        for (const frame of frames) {
+          const lines = frame.split(/\r?\n/);
+          const eventLine = lines.find((l) => l.startsWith('event:'));
+          const eventName = eventLine ? eventLine.slice(6).trim() : '';
+          const dataLine = lines
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trim())
+            .join('\n');
+          if (!dataLine) continue;
+          let ev;
+          try {
+            ev = JSON.parse(dataLine);
+          } catch (_) {
+            continue;
+          }
+          const evType = eventName || ev.type || '';
+          if (evType === 'delta' || evType === 'text_delta') {
+            assistantMsg.text += ev.text || '';
+            changed = true;
+          } else if (evType === 'tool_start' || evType === 'tool_call_start') {
+            assistantMsg.tools.push({
+              call_id: ev.call_id,
+              name: ev.name,
+              args: ev.args,
+              status: 'running',
+              result: '',
+            });
+            changed = true;
+          } else if (evType === 'tool_result' || evType === 'tool_call_result') {
+            const target =
+              assistantMsg.tools.find((t) => ev.call_id && t.call_id === ev.call_id) ||
+              [...assistantMsg.tools].reverse().find((t) => t.name === ev.name && t.status === 'running');
+            if (target) {
+              target.status = 'done';
+              target.result = ev.content || '';
+              changed = true;
             }
-            if (ev.type === 'text_delta') {
-              assistantMsg.text += ev.text || '';
-            } else if (ev.type === 'tool_call_start') {
-              assistantMsg.tools.push({
-                call_id: ev.call_id,
-                name: ev.name,
-                args: ev.args,
-                status: 'running',
-                result: '',
-              });
-            } else if (ev.type === 'tool_call_result') {
-              const target =
-                assistantMsg.tools.find((t) => ev.call_id && t.call_id === ev.call_id) ||
-                [...assistantMsg.tools].reverse().find((t) => t.name === ev.name && t.status === 'running');
-              if (target) {
-                target.status = 'done';
-                target.result = ev.content || '';
-              }
-            } else if (ev.type === 'status') {
-              if (ev.message) toast(ev.message, 'info');
-            } else if (ev.type === 'done') {
-              if (!assistantMsg.text && ev.reply) {
-                assistantMsg.text = ev.reply;
-              }
-            } else if (ev.type === 'error') {
-              assistantMsg.text += `\n\n> ⚠️ 错误：${ev.error}`;
+          } else if (evType === 'status') {
+            if (ev.message) toast(ev.message, 'info');
+          } else if (evType === 'done') {
+            const finalText = ev.text || ev.reply || '';
+            if (!assistantMsg.text && finalText) {
+              assistantMsg.text = finalText;
+              changed = true;
+            }
+          } else if (evType === 'error') {
+            const errMsg = ev.error || '未知错误';
+            if (!assistantMsg.text.includes(errMsg)) {
+              assistantMsg.text += `\n\n> ⚠️ 错误：${errMsg}`;
+              changed = true;
             }
           }
-          renderMessages();
         }
-        assistantMsg.streaming = false;
-        saveLocalChats();
-        renderMessages();
+        if (changed) {
+          scheduleAssistantPatch();
+        }
       }
+      assistantMsg.streaming = false;
+      chat.persisted = true;
+      syncMessageColumn(assistantCol, assistantMsg);
+      scrollMessagesIfNearBottom(false);
     } catch (err) {
       assistantMsg.streaming = false;
       if (err.name === 'AbortError') {
@@ -543,8 +560,8 @@
         assistantMsg.text = `> ⚠️ 请求失败：${err.message}`;
         toast(`发送失败：${err.message}`, 'err');
       }
-      saveLocalChats();
-      renderMessages();
+      syncMessageColumn(assistantCol, assistantMsg);
+      scrollMessagesIfNearBottom(true);
     } finally {
       state.abortController = null;
       setSendingUI(false);
@@ -567,72 +584,25 @@
     } catch (_) {}
   }
 
-  // ---------- Slash Command Autocomplete ----------
-  function getSlashCatalog() {
-    const skillCmds = (state.skillsList || []).map((s) => ({
-      cmd: `/${s.name}`,
-      desc: `[技能] ${s.description || ''}`,
-    }));
-    return [...SLASH_COMMANDS, ...skillCmds];
-  }
-
-  function updateSlashMenu() {
-    const val = $('chat-input').value;
-    if (!val.startsWith('/') || val.includes('\n') || val.includes(' ')) {
-      closeSlashMenu();
-      return;
-    }
-    const q = val.toLowerCase();
-    state.slashMatches = getSlashCatalog().filter((item) => item.cmd.toLowerCase().startsWith(q));
-    state.slashIndex = 0;
-    if (!state.slashMatches.length) {
-      closeSlashMenu();
-      return;
-    }
-    const menu = $('slash-menu');
-    menu.innerHTML = state.slashMatches
-      .map(
-        (item, idx) => `
-      <div class="slash-item ${idx === 0 ? 'active' : ''}" data-sidx="${idx}">
-        <span class="slash-cmd">${MD.escapeHtml(item.cmd)}</span>
-        <span class="slash-desc">${MD.escapeHtml(item.desc)}</span>
-      </div>`
-      )
-      .join('');
-    menu.querySelectorAll('.slash-item').forEach((el) => {
-      el.onclick = () => {
-        const chosen = state.slashMatches[Number(el.dataset.sidx)];
-        if (chosen) {
-          $('chat-input').value = chosen.cmd + ' ';
-          closeSlashMenu();
-          $('chat-input').focus();
-        }
-      };
-    });
-    menu.classList.add('open');
-  }
-
-  function closeSlashMenu() {
-    $('slash-menu').classList.remove('open');
-    state.slashMatches = [];
-  }
-
-  function autoResizeInput() {
-    const ta = $('chat-input');
-    ta.style.height = 'auto';
-    ta.style.height = `${Math.min(ta.scrollHeight, 180)}px`;
-  }
-
+  // ---------- Data Loaders & Auth ----------
   function renderInspector() {
     if (window.DH && window.DH._renderInspector) window.DH._renderInspector();
   }
 
-  // ---------- Data Loaders ----------
   async function loadStatus() {
     try {
       state.statusData = await apiFetch('/v1/status');
-      $('status-model').textContent = state.statusData.model;
-      $('status-approval').textContent = state.statusData.approval_mode;
+      const modelBtn = $('status-model');
+      const fullSpec = state.statusData.model || '';
+      const labelEl = modelBtn.querySelector('.model-selector-label');
+      const shortLabel = window.DH.shortModelLabel(fullSpec);
+      if (labelEl) {
+        labelEl.textContent = shortLabel;
+      } else {
+        modelBtn.textContent = shortLabel;
+      }
+      modelBtn.title = `当前模型：${fullSpec}（点击快速切换）`;
+      window.DH.renderApprovalPill(state.statusData.approval_mode);
       const u = state.statusData.usage || {};
       $('status-usage').textContent = `in ${fmtNum(u.input_tokens)} / out ${fmtNum(u.output_tokens)}`;
     } catch (_) {}
@@ -657,20 +627,47 @@
     } catch (_) {}
   }
 
-  async function loadSessions() {
-    try {
-      const data = await apiFetch('/v1/sessions/search?limit=15');
-      state.archivedSessions = data.sessions || [];
-      renderSidebar();
-    } catch (_) {}
-  }
-
   async function refreshAll() {
-    await Promise.all([loadStatus(), loadProviders(), loadMemory(), loadSkills(), loadSessions()]);
+    await Promise.all([
+      loadStatus(),
+      loadProviders(),
+      loadMemory(),
+      loadSkills(),
+      window.DH.loadThreads(),
+    ]);
     renderInspector();
   }
 
-  // ---------- Event Wiring ----------
+  function openAuthModal() {
+    const wrap = document.createElement('div');
+    wrap.className = 'form-grid';
+    wrap.innerHTML = `
+      <div class="form-label">若服务端设置了 DEEPAGENTS_HERMES_GATEWAY_TOKEN，请在此输入（仅保存在当前浏览器 localStorage）。</div>
+      <input id="modal-token-input" class="input" type="password" placeholder="留空表示无鉴权" />
+    `;
+    const inp = wrap.querySelector('#modal-token-input');
+    inp.value = state.token;
+    openModal({
+      title: '配置 Gateway Bearer Token',
+      bodyEl: wrap,
+      footerButtons: [
+        { label: '取消', onClick: closeModal },
+        {
+          label: '保存并重新连接',
+          cls: 'btn-primary',
+          onClick: async () => {
+            state.token = inp.value.trim();
+            localStorage.setItem(STORAGE_KEYS.token, state.token);
+            closeModal();
+            await refreshAll();
+            toast('Token 已更新', 'ok');
+          },
+        },
+      ],
+    });
+  }
+
+  // ---------- Event Wiring & Bootstrap ----------
   function initEvents() {
     applyTheme(state.theme);
 
@@ -689,49 +686,42 @@
       $('toggle-right-btn').classList.toggle('active');
     };
 
-    $('status-model').onclick = () => window.DH.openProviderStudioModal();
-    $('model-cfg-btn').onclick = () => window.DH.openProviderStudioModal();
-
-    $('auth-btn').onclick = () => {
-      const wrap = document.createElement('div');
-      wrap.className = 'form-grid';
-      wrap.innerHTML = `
-        <div class="form-label">若 Gateway 配置了 Bearer Token，请在此输入（仅保存在当前浏览器 localStorage）。</div>
-        <input id="modal-token-input" class="input" type="password" placeholder="留空表示无鉴权" />
-      `;
-      const inp = wrap.querySelector('#modal-token-input');
-      inp.value = state.token;
-      openModal({
-        title: '配置 Gateway Bearer Token',
-        bodyEl: wrap,
-        footerButtons: [
-          { label: '取消', onClick: closeModal },
-          {
-            label: '保存并重新连接',
-            cls: 'btn-primary',
-            onClick: async () => {
-              state.token = inp.value.trim();
-              localStorage.setItem(STORAGE_KEYS.token, state.token);
-              closeModal();
-              await refreshAll();
-              toast('Token 已更新', 'ok');
-            },
-          },
-        ],
-      });
+    $('add-context-btn').onclick = (e) => {
+      e.stopPropagation();
+      window.DH.toggleContextPopover();
     };
+    const fileInp = $('context-file-input');
+    if (fileInp) {
+      fileInp.onchange = () => window.DH.handleLocalFileUpload(fileInp.files);
+    }
+    $('status-model').onclick = (e) => {
+      e.stopPropagation();
+      window.DH.toggleQuickModelMenu();
+    };
+    $('model-cfg-btn').onclick = () => window.DH.openProviderStudioModal();
+    $('status-approval').onclick = (e) => {
+      e.stopPropagation();
+      window.DH.toggleSecurityPopover();
+    };
+
+    document.addEventListener('click', (e) => {
+      window.DH.handleSidebarOutsideClick(e.target);
+      window.DH.handlePopoverOutsideClick(e.target);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        window.DH.closeChatContextMenu();
+        window.DH.closeAllPopovers();
+      }
+    });
 
     $('modal-close').onclick = closeModal;
     $('modal-backdrop').onclick = (e) => {
       if (e.target === $('modal-backdrop')) closeModal();
     };
 
-    $('new-chat-btn').onclick = createNewChat;
-    $('sidebar-filter').oninput = renderSidebar;
-
-    document.querySelectorAll('[data-slash]').forEach((btn) => {
-      btn.onclick = () => sendChatMessage(btn.dataset.slash);
-    });
+    $('new-chat-btn').onclick = () => window.DH.createNewChat();
+    $('sidebar-filter').oninput = () => window.DH.renderSidebar();
 
     document.querySelectorAll('.tab').forEach((tab) => {
       tab.onclick = () => {
@@ -747,8 +737,8 @@
 
     const input = $('chat-input');
     input.addEventListener('input', () => {
-      autoResizeInput();
-      updateSlashMenu();
+      window.DH.autoResizeInput();
+      window.DH.updateSlashMenu();
     });
     input.addEventListener('keydown', (e) => {
       if (state.slashMatches.length) {
@@ -766,13 +756,13 @@
           const chosen = state.slashMatches[state.slashIndex];
           if (chosen) {
             input.value = chosen.cmd + (e.key === 'Tab' ? ' ' : '');
-            closeSlashMenu();
+            window.DH.closeSlashMenu();
             if (e.key === 'Enter') sendChatMessage();
           }
           return;
         }
         if (e.key === 'Escape') {
-          closeSlashMenu();
+          window.DH.closeSlashMenu();
           return;
         }
       }
@@ -791,22 +781,29 @@
     toast,
     openModal,
     closeModal,
+    makeDraftChat,
+    saveActiveChatId,
+    tsToMs,
+    openAuthModal,
     fmtNum,
     fmtTime,
+    renderMessages,
     loadMemory,
     loadSkills,
     loadStatus,
     loadProviders,
     refreshAll,
     renderInspector: () => window.DH._renderInspector && window.DH._renderInspector(),
-    openSessionTranscriptModal: (sid) => window.DH._openSessionTranscriptModal && window.DH._openSessionTranscriptModal(sid),
-    openProviderStudioModal: () => window.DH._openProviderStudioModal && window.DH._openProviderStudioModal(),
+    openSessionTranscriptModal: (sid) =>
+      window.DH._openSessionTranscriptModal && window.DH._openSessionTranscriptModal(sid),
+    openProviderStudioModal: () =>
+      window.DH._openProviderStudioModal && window.DH._openProviderStudioModal(),
     renderSystemTab: (el) => window.DH._renderSystemTab && window.DH._renderSystemTab(el),
   };
 
   window.addEventListener('DOMContentLoaded', () => {
     initEvents();
-    renderSidebar();
+    window.DH.renderSidebar();
     renderMessages();
     refreshAll();
   });

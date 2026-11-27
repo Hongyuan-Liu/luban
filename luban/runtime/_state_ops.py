@@ -349,6 +349,8 @@ async def compress_thread_on_graph(
     model_override: BaseChatModel | None,
     model_name: str,
     thread_id: str,
+    *,
+    focus: str | None = None,
 ) -> str:
     """Generate a summary, write `_summarization_event`, and split archive lineage."""
     run_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
@@ -371,14 +373,15 @@ async def compress_thread_on_graph(
     try:
         model = model_override if model_override is not None else create_chat_model(config.model)
         transcript = _format_transcript_for_summary(effective)
+        sys_prompt = (
+            "Summarize the conversation concisely, preserving key user goals, "
+            "decisions, file paths, commands, and pending tasks."
+        )
+        if focus and focus.strip():
+            sys_prompt += f" Focus especially on preserving: {focus.strip()}."
         response = await model.ainvoke(
             [
-                SystemMessage(
-                    content=(
-                        "Summarize the conversation concisely, preserving key user goals, "
-                        "decisions, file paths, commands, and pending tasks."
-                    )
-                ),
+                SystemMessage(content=sys_prompt),
                 HumanMessage(content=f"Conversation to compress:\n\n{transcript}"),
             ]
         )

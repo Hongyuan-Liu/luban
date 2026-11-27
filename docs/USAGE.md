@@ -1,20 +1,20 @@
 # Luban（鲁班） (`luban`) 使用指南
 
-像 `claude` 一样**开箱即用**：已安装全局命令 `luban`（位于 `~/.local/bin/luban`，自动隔离路径与代理，**无需手动激活虚拟环境、无需 `python -m`、无需 `config init`**）。
+像 `claude` 一样**开箱即用**：安装后直接获得全局命令 `luban`（首次运行自动初始化 `~/.luban` 配置目录，**无需手动 `config init`**）。
 
 ---
 
 ## 1. 最简三命令（日常 99% 场景）
 
 ```bash
-# 1. 直接启动交互式终端 CLI（默认以当前目录为工作区，首次运行自动初始化配置目录）
+# 1. 直接启动交互式终端 CLI（等价于 luban chat，默认以当前目录为工作区）
 luban
 
-# 2. 一键启动 Web 工作台（默认监听 0.0.0.0:8765，浏览器打开 http://127.0.0.1:8765/）
+# 2. 一键启动 Web 工作台（默认监听 127.0.0.1:8765，浏览器打开 http://127.0.0.1:8765/）
 luban web
 
-# 3. 执行单次任务并输出结果
-luban run "总结当前仓库目录结构"
+# 3. 执行单次无交互任务并输出结果（支持 -w / -m / -t / --yolo）
+luban run "总结当前仓库目录结构" -w .
 ```
 
 ### 首次配置模型（推荐在网页里点两下）
@@ -28,9 +28,9 @@ luban run "总结当前仓库目录结构"
 
 ## 2. Web 工作台速查（`luban web`）
 
-支持自定义端口或工作区：
+支持自定义监听地址、端口或工作区：
 ```bash
-luban web --port 9000 --workspace /path/to/your/project
+luban web --host 0.0.0.0 --port 9000 --workspace /path/to/your/project
 ```
 
 > **局域网/公网鉴权（可选）**：在 `~/.luban/.env` 中写入 `DEEPAGENTS_HERMES_GATEWAY_TOKEN=你的口令`，重启后所有 `/v1/*` 接口强制校验 Bearer Token；在网页右上角点 **`🔑 Token`** 填入即可。
@@ -44,50 +44,60 @@ luban web --port 9000 --workspace /path/to/your/project
 
 ---
 
-## 3. 交互式 CLI（`luban`）与斜杠命令
+## 3. 交互式 CLI（`luban` / `luban chat`）与斜杠命令
 
-直接运行 `luban` 即可进入当前目录的交互式对话（常用参数：`-c`/`--continue` 续接最近会话、`-r`/`--resume <thread_id>` 恢复指定会话、`-w /path` 指定工作区、`-m openai:gpt-4o` 临时指定模型、`--yolo` 自动放行危险命令；退出时也会自动打印一键恢复命令）。
+- 快捷入口：`luban` 支持 `-c`/`--continue`（续接最近会话）与 `-r`/`--resume <thread_id前缀>`（恢复指定会话）。
+- 完整参数：`luban chat` 额外支持 `-w/--workspace <dir>`、`-m/--model <spec>`、`-t/--thread-id <id>`、`--yolo`（自动放行高危命令）。退出时也会自动打印一键恢复命令。
+- 单次执行：`luban run "<prompt>"` 支持 `-w/--workspace`、`-m/--model`、`-t/--thread-id`、`--yolo`。
 
 - **高危命令审批（HITL）**：默认对 `rm -rf`、`curl | sh` 等高危命令挂起审批：`y` 本次允许 / `s` 本会话记住 / `a` 永久白名单 / `n` 拒绝 / `e` 修改参数；生成中按 `Ctrl+C` 可随时中断当前轮次。
+- **快捷输入语法（终端 REPL）**：
+  - `@<文件或目录>`：输入 `@` 自动补全工作区内的文件/目录，发送时自动把文件内容或目录列表作为上下文附加给 Agent（如 `帮我重构 @luban/cli/app.py`）。
+  - `!<Shell命令>`：直接在当前工作区执行本地命令（如 `!git status`、`!pytest -q`），不消耗 LLM 轮次，并将输出自动带入下一轮对话上下文。
 - **斜杠命令（CLI 与 Web 通用）**：
 
 | 命令 | 作用 |
 | --- | --- |
-| `/new` | 归档当前段并开启全新上下文线程（让新写入的记忆/技能进入 System Prompt） |
-| `/resume [序号\|id\|last]` | 交互式上下键选择并切入历史会话（自动预览最近对话上下文），也支持直接 `/resume last` 或 `/resume <id>` |
-| `/compress` | 压缩当前对话历史并切分归档谱系 |
-| `/usage` | 查看当前会话与历史累计 Token / Cache 命中 / 工具调用统计 |
+| `/init [额外要求]` | 分析当前工作区并自动生成或更新根目录 `AGENTS.md` |
+| `/clear` | 清空当前上下文、开启全新会话线程并清屏 |
+| `/new`、`/reset` | 归档当前段并开启全新上下文线程（让新写入的记忆/技能进入 System Prompt） |
+| `/resume`、`/sessions` | 交互式上下键选择并切入历史会话（自动预览最近上下文），也支持 `/resume last` 或 `/resume <id>` |
+| `/model`、`/models` | TUI 弹出交互式模型选择器（联动 `providers.json` 热切换并持久化），或直接 `/model <provider:id>` |
+| `/compact [聚焦说明]`、`/compress` | 压缩当前对话历史并切分归档谱系，可选指定需要重点保留的内容 |
+| `/context` | 查看当前会话上下文拆解（有效消息数、估算 Token、缓存命中率、记忆配额、技能索引） |
+| `/usage`、`/cost` | 查看当前会话与历史累计 Token、Prompt Cache 命中率与工具调用统计 |
+| `/status` | 查看 Luban 版本、工作区路径、当前模型与端点、API Key 状态、审批策略、MCP 与技能数 |
+| `/memory [add\|user <内容>]` | 查看 `MEMORY.md` / `USER.md` 条目与字符配额，或直接追加项目记忆 / 用户偏好 |
 | `/undo` / `/retry` | 基于 Checkpointer 时间旅行撤销上一轮 / 重发刚才被撤销的问题 |
-| `/skills` / `/<技能名>` | 列出全部技能 / 在当前会话立即可用指定技能（不破坏 Prompt Cache） |
-| `/model <spec>` | 仅 CLI 可用：会话内热切换模型 |
-| `/stop` / `/help` | 取消执行中的轮次 / 显示命令帮助 |
+| `/skills` / `/<技能名> [prompt]` | 列出全部技能 / 在当前会话立即可用指定技能（不破坏 Prompt Cache） |
+| `/stop` / `/help` / `/exit`（`/quit`） | 取消执行中的轮次 / 显示命令帮助 / 退出终端 |
 
 ---
 
 ## 4. 进阶管理命令
 
 ```bash
-# 查看配置 / 修改配置（自动拦截明文密钥写入 config.yaml）
-luban config show
-luban config set toolsets.subagents_enabled false   # 纯编码场景关闭子 Agent 提速
+# 配置管理（行为配置存 ~/.luban/config.yaml，密钥仅存 ~/.luban/.env）
+luban config init                                  # 初始化 ~/.luban 目录与默认 config.yaml
+luban config show                                  # 查看当前配置（自动脱敏密钥）
+luban config get model.primary                     # 读取指定点分配置项
+luban config set toolsets.subagents_enabled false  # 修改配置项（自动拦截明文密钥写入）
 
-# 工具、技能、FTS5 历史会话检索
+# 工具检查
 luban tools list
-luban skills list
-luban skills install obra/superpowers        # 从 GitHub 仓库一键导入技能包（支持 owner/repo、Git URL、本地目录）
-luban skills packs                           # 查看已安装的技能包
-luban skills remove superpowers              # 按包名一键整包卸载（也支持按单个技能名删除）
-luban sessions list
-luban sessions search "pytest"
 
-# 多 Profile 隔离（工作 / 个人 / 实验互不污染）
-luban profile create work --clone default
-luban --profile work
+# 技能管理与通用技能包安装
+luban skills list                                  # 列出所有可用技能
+luban skills show skill-creator                    # 查看指定技能的 SKILL.md 内容
+luban skills install obra/superpowers              # 从 GitHub owner/repo、Git URL 或本地目录导入技能包
+# 支持参数：--name <自定义包名>  --ref <分支/标签>  --force（覆盖已有）  --no-guard（跳过安全扫描）
+luban skills packs                                 # 查看已安装的技能包
+luban skills remove superpowers                    # 按包名整包卸载（也支持按单个用户技能名删除）
 
-# Cron 定时任务
-luban cron add --name daily --schedule "0 9 * * *" --prompt "总结近 24 小时 git 提交"
-luban cron list
-luban cron tick
+# FTS5 历史会话检索与查看
+luban sessions list --limit 20                     # 列出最近归档会话
+luban sessions search "pytest" --limit 10          # 全文检索历史会话
+luban sessions show <session_id>                   # 查看指定会话的元信息与完整对话记录
 ```
 
 ### 接入外部 MCP 工具
@@ -105,25 +115,55 @@ mcp_servers:
 
 ---
 
-## 5. Gateway HTTP / SSE / Webhook API
+## 5. 本地 HTTP / SSE API
 
 启动 `luban web` 后可直接通过 HTTP 调用（完整 Swagger 文档见 `http://127.0.0.1:8765/docs`）：
 
 ```bash
+# 健康检查
 curl http://127.0.0.1:8765/health
 
+# 非流式对话（stream 设为 true 时返回 SSE 流）
 curl -X POST http://127.0.0.1:8765/v1/chat \
   -H "Content-Type: application/json" \
   -d '{"chat_id": "demo-1", "text": "你好", "stream": false}'
-
-curl -X POST http://127.0.0.1:8765/v1/webhook/github \
-  -H "Content-Type: application/json" \
-  -d '{"event": "push", "text": "检查最新变更摘要"}'
 ```
 
 ---
 
-## 6. 开发者自测与常见说明
+## 6. 打包与分发（`.whl`）
+
+如需将应用分发给他人使用（无需提供源码仓库），可直接构建 Python Wheel 包：
+
+```bash
+# 1. 在仓库根目录构建 .whl（输出至 dist/luban-<version>-py3-none-any.whl）
+uv build --wheel
+```
+
+打出的 `.whl` 会自动包含全部 `luban` 代码、Web 前端静态资源（`luban/web/static/*`）以及内置技能（`luban/skills/defaults/**/*.md`），不包含 `tests/`、`evals/`、`logs/` 等开发文件。
+
+### 目标用户安装与升级（需 Python >= 3.11）
+
+```bash
+# 方式 A：pip 安装（建议在虚拟环境中）
+pip install luban-0.1.0-py3-none-any.whl
+
+# 方式 B：uv 全局安装（推荐，自动隔离依赖环境）
+uv tool install luban-0.1.0-py3-none-any.whl
+
+# 安装完成后直接启动
+luban web   # 或 luban
+```
+
+### 后续更新发版
+
+1. 在 `pyproject.toml` 中递增 `version`（例如 `0.1.0` → `0.1.1`）；
+2. 重新执行 `uv build --wheel` 生成新版 `.whl`；
+3. 用户侧执行 `pip install --upgrade luban-0.1.1-py3-none-any.whl` 或 `uv tool install --force luban-0.1.1-py3-none-any.whl` 即可升级。
+
+---
+
+## 7. 开发者自测与常见说明
 
 - **为什么新增记忆后当前对话未立刻写入 System Prompt？**
   为了保证 Prompt Cache 高命中率（~90%），单会话期间 System Prompt 字节级冻结；执行 `/new` 后即刻生效，新技能也可在当前会话直接用 `/<技能名>` 触发。

@@ -1,4 +1,4 @@
-"""Lightweight local FastAPI + Uvicorn server for the `dhermes web` workbench."""
+"""Lightweight local FastAPI + Uvicorn server for the `luban web` workbench."""
 
 from __future__ import annotations
 
@@ -28,9 +28,17 @@ from luban.runtime import (
     TurnCompleted,
     TurnError,
 )
+from luban.runtime.input_expander import expand_at_references
 from luban.storage import SessionArchive, open_checkpointer
 from luban.tools import MCPLoader, open_mcp_tools
 from luban.web.web_ui import mount_web_ui
+
+
+class AttachedFilePayload(BaseModel):
+    """A browser-uploaded text/code file attached to a chat turn."""
+
+    name: str = Field(min_length=1, max_length=256)
+    content: str = Field(default="", max_length=100_000)
 
 
 class ChatRequest(BaseModel):
@@ -39,6 +47,15 @@ class ChatRequest(BaseModel):
     chat_id: str = Field(default="web-default", min_length=1, max_length=256)
     text: str = Field(min_length=1)
     stream: bool = False
+    context_paths: list[str] = Field(default_factory=list, max_length=20)
+    attached_files: list[AttachedFilePayload] = Field(default_factory=list, max_length=10)
+
+
+class ThreadUpdateRequest(BaseModel):
+    """JSON payload for `PATCH /v1/threads/{thread_id}`."""
+
+    title: str | None = Field(default=None, max_length=200)
+    archived: bool | None = None
 
 
 class WebSessionManager:
@@ -70,7 +87,12 @@ class WebSessionManager:
     def resolve_thread_id(self, chat_id: str) -> str:
         tid = self._routes.get(chat_id)
         if tid is None:
-            tid = f"web-{uuid.uuid4().hex[:12]}"
+            if chat_id.startswith(("web-", "thread-")) or (
+                self.runtime.session_archive.get_thread_transcript(chat_id) is not None
+            ):
+                tid = chat_id
+            else:
+                tid = f"web-{uuid.uuid4().hex[:12]}"
             self._routes[chat_id] = tid
             self._save_routes()
         return tid
@@ -78,6 +100,13 @@ class WebSessionManager:
     def set_thread_id(self, chat_id: str, thread_id: str) -> None:
         self._routes[chat_id] = thread_id
         self._save_routes()
+
+    def remove_routes_for_thread(self, thread_id: str) -> None:
+        removed = [k for k, v in self._routes.items() if k == thread_id or v == thread_id]
+        if removed:
+            for k in removed:
+                self._routes.pop(k, None)
+            self._save_routes()
 
     def _lock_for(self, chat_id: str) -> asyncio.Lock:
         lock = self._locks.get(chat_id)
@@ -127,6 +156,41 @@ class WebSessionManager:
             return thread_id, completed.final_text
 
 
+def _build_chat_prompt(req: ChatRequest, workspace_dir: Path) -> str:
+    """Expand workspace `context_paths`, `@refs`, and uploaded `attached_files` into prompt text."""
+    text = req.text
+    if text.strip().startswith("/"):
+        return text
+
+    # Expand explicit workspace context_paths + inline @refs safely within workspace_dir
+    ref_tokens = [f"@{p.strip()}" for p in req.context_paths if p and p.strip()]
+    synthetic = f"{' '.join(ref_tokens)}\n{text}" if ref_tokens else text
+    expanded, _ = expand_at_references(synthetic, workspace_dir)
+    if ref_tokens and expanded.startswith(" ".join(ref_tokens) + "\n"):
+        expanded = expanded[len(" ".join(ref_tokens)) + 1 :]
+
+    if req.attached_files:
+        blocks: list[str] = []
+        used = 0
+        for item in req.attached_files:
+            remaining = 36_000 - used
+            if remaining <= 0:
+                break
+            body = item.content[: min(12_000, remaining)]
+            if len(item.content) > len(body):
+                body += f"\n... [truncated {len(item.content) - len(body)} chars] ..."
+            block = f'<uploaded_file name="{item.name}">\n{body}\n</uploaded_file>'
+            blocks.append(block)
+            used += len(block)
+        if blocks:
+            expanded = (
+                f"{expanded}\n\n<uploaded_attachments>\n"
+                + "\n\n".join(blocks)
+                + "\n</uploaded_attachments>"
+            )
+    return expanded
+
+
 def _serialize_event(event: RuntimeEvent) -> tuple[str, dict[str, Any]]:
     if isinstance(event, TextDelta):
         return "delta", {"text": event.text}
@@ -147,6 +211,20 @@ def _serialize_event(event: RuntimeEvent) -> tuple[str, dict[str, Any]]:
     return "status", {"message": str(event)}
 
 
+def _serialize_thread(session: Any, *, message_count: int | None = None) -> dict[str, Any]:
+    """Serialize an `ArchivedSession` into the canonical `/v1/threads` API dict."""
+    return {
+        "thread_id": session.thread_id,
+        "session_id": session.session_id,
+        "source": session.source,
+        "model": session.model,
+        "title": session.title,
+        "started_at": session.started_at,
+        "message_count": session.message_count if message_count is None else message_count,
+        "archived": session.end_reason == "archived",
+    }
+
+
 def create_web_app(
     runtime: AgentSessionRuntime,
     archive: SessionArchive,
@@ -154,7 +232,7 @@ def create_web_app(
     bearer_token: str | None = None,
 ) -> FastAPI:
     """Create the local FastAPI application serving the Web Workbench and chat/config APIs."""
-    app = FastAPI(title="DeepAgents-Hermes Workbench", version="0.1.0")
+    app = FastAPI(title="Luban Workbench", version="0.1.0")
     sessions = WebSessionManager(runtime, runtime.paths.gateway_routes_file)
     expected_token = bearer_token
 
@@ -179,9 +257,10 @@ def create_web_app(
 
     @app.post("/v1/chat", dependencies=[Depends(_verify_auth)])
     async def chat_endpoint(req: ChatRequest) -> Any:
+        prompt_text = _build_chat_prompt(req, runtime.workspace_dir)
         if not req.stream:
             try:
-                thread_id, reply = await sessions.handle_chat(req.chat_id, req.text)
+                thread_id, reply = await sessions.handle_chat(req.chat_id, prompt_text)
             except Exception as exc:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -197,7 +276,7 @@ def create_web_app(
         async def _producer() -> None:
             try:
                 thread_id, reply = await sessions.handle_chat(
-                    req.chat_id, req.text, on_event=_on_event
+                    req.chat_id, prompt_text, on_event=_on_event
                 )
                 if req.text.strip().startswith("/"):
                     await queue.put(("done", {"thread_id": thread_id, "text": reply}))
@@ -240,6 +319,75 @@ def create_web_app(
                 for s in items
             ]
         }
+
+    @app.get("/v1/threads", dependencies=[Depends(_verify_auth)])
+    async def list_threads(
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        items = archive.list_threads(limit=limit, include_cron=False)
+        return {"threads": [_serialize_thread(s) for s in items]}
+
+    @app.patch("/v1/threads/{thread_id}", dependencies=[Depends(_verify_auth)])
+    async def update_thread_endpoint(thread_id: str, req: ThreadUpdateRequest) -> dict[str, Any]:
+        if req.title is None and req.archived is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Must provide 'title' or 'archived'.",
+            )
+        updated = False
+        if req.title is not None:
+            cleaned_title = req.title.strip()
+            if not cleaned_title:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Title must not be empty.",
+                )
+            updated = archive.rename_thread(thread_id, cleaned_title) or updated
+        if req.archived is not None:
+            updated = archive.set_thread_archived(thread_id, archived=req.archived) or updated
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Thread '{thread_id}' not found.",
+            )
+        result = archive.get_thread_transcript(thread_id)
+        assert result is not None
+        sess, msgs = result
+        return {"thread": _serialize_thread(sess, message_count=len(msgs))}
+
+    @app.get("/v1/threads/{thread_id}", dependencies=[Depends(_verify_auth)])
+    async def get_thread_detail(thread_id: str) -> dict[str, Any]:
+        result = archive.get_thread_transcript(thread_id)
+        if result is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Thread '{thread_id}' not found.",
+            )
+        session, messages = result
+        return {
+            "thread": _serialize_thread(session, message_count=len(messages)),
+            "messages": [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "tool_name": m.tool_name,
+                    "created_at": m.created_at,
+                }
+                for m in messages
+            ],
+        }
+
+    @app.delete("/v1/threads/{thread_id}", dependencies=[Depends(_verify_auth)])
+    async def delete_thread_endpoint(thread_id: str) -> dict[str, Any]:
+        deleted = archive.delete_thread(thread_id)
+        sessions.remove_routes_for_thread(thread_id)
+        if deleted == 0:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Thread '{thread_id}' not found.",
+            )
+        return {"thread_id": thread_id, "deleted": deleted}
 
     mount_web_ui(app, runtime, archive, verify_auth=_verify_auth)
     return app

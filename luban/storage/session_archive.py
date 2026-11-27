@@ -439,6 +439,180 @@ class SessionArchive:
             messages = self._get_session_messages_locked(session.session_id)
             return session, messages
 
+    def list_threads(
+        self,
+        *,
+        limit: int = 50,
+        include_cron: bool = False,
+    ) -> list[ArchivedSession]:
+        """Return newest-first conversations deduplicated by `thread_id` with total msg counts."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            cron_filter = "" if include_cron else "AND s.source != 'cron'"
+            rows = self._conn.execute(
+                f"""
+                {SESSION_SELECT_SQL}
+                WHERE s.source NOT IN ('subagent', 'tool')
+                  {cron_filter}
+                ORDER BY s.started_at DESC, s.rowid DESC
+                """,
+            ).fetchall()
+
+            grouped: dict[str, list[ArchivedSession]] = {}
+            order: list[str] = []
+            for row in rows:
+                sess = row_to_session(row)
+                if sess.thread_id not in grouped:
+                    grouped[sess.thread_id] = []
+                    order.append(sess.thread_id)
+                grouped[sess.thread_id].append(sess)
+
+            result: list[ArchivedSession] = []
+            for tid in order[:limit]:
+                segs = grouped[tid]
+                latest = segs[0]
+                total_msgs = sum(s.message_count for s in segs)
+                title = next((s.title for s in segs if s.title.strip()), "")
+                if not title:
+                    first_user = self._conn.execute(
+                        """
+                        SELECT m.content
+                        FROM messages m
+                        JOIN sessions s ON s.session_id = m.session_id
+                        WHERE s.thread_id = ? AND m.role = 'user' AND TRIM(m.content) != ''
+                        ORDER BY m.id ASC
+                        LIMIT 1
+                        """,
+                        (tid,),
+                    ).fetchone()
+                    if first_user is not None:
+                        snippet = " ".join(str(first_user["content"]).splitlines()).strip()
+                        title = snippet[:48] + ("…" if len(snippet) > 48 else "")
+                result.append(
+                    ArchivedSession(
+                        session_id=latest.session_id,
+                        thread_id=latest.thread_id,
+                        source=latest.source,
+                        model=latest.model,
+                        title=title,
+                        parent_session_id=latest.parent_session_id,
+                        started_at=latest.started_at,
+                        ended_at=latest.ended_at,
+                        end_reason=latest.end_reason,
+                        input_tokens=sum(s.input_tokens for s in segs),
+                        output_tokens=sum(s.output_tokens for s in segs),
+                        cache_read_tokens=sum(s.cache_read_tokens for s in segs),
+                        tool_calls=sum(s.tool_calls for s in segs),
+                        message_count=total_msgs,
+                    )
+                )
+            return result
+
+    def get_thread_transcript(
+        self, thread_id: str
+    ) -> tuple[ArchivedSession, list[ArchivedMessage]] | None:
+        """Return `(latest_session, merged_messages)` across all segments of `thread_id`."""
+        cleaned = thread_id.strip()
+        if not cleaned:
+            return None
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                {SESSION_SELECT_SQL}
+                WHERE s.thread_id = ?
+                ORDER BY s.started_at ASC, s.rowid ASC
+                """,
+                (cleaned,),
+            ).fetchall()
+            if not rows:
+                return None
+            segs = [row_to_session(r) for r in rows]
+            latest = segs[-1]
+            msg_rows = self._conn.execute(
+                """
+                SELECT m.id, m.session_id, m.role, m.content, m.tool_name, m.message_uid, m.created_at
+                FROM messages m
+                JOIN sessions s ON s.session_id = m.session_id
+                WHERE s.thread_id = ?
+                ORDER BY m.id ASC
+                """,
+                (cleaned,),
+            ).fetchall()
+            messages = [row_to_message(r) for r in msg_rows]
+            return latest, messages
+
+    def delete_thread(self, thread_id: str) -> int:
+        """Delete all archived session segments and messages for `thread_id`."""
+        cleaned = thread_id.strip()
+        if not cleaned:
+            return 0
+        with self._lock, self._conn:
+            seg_rows = self._conn.execute(
+                "SELECT session_id FROM sessions WHERE thread_id = ?",
+                (cleaned,),
+            ).fetchall()
+            if not seg_rows:
+                return 0
+            seg_ids = [str(r["session_id"]) for r in seg_rows]
+            placeholders = ",".join("?" for _ in seg_ids)
+            self._conn.execute(
+                f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({placeholders})",
+                seg_ids,
+            )
+            cur = self._conn.execute(
+                "DELETE FROM sessions WHERE thread_id = ?",
+                (cleaned,),
+            )
+            return int(cur.rowcount or len(seg_ids))
+
+    def rename_thread(self, thread_id: str, title: str) -> bool:
+        """Update the display title for all segments of `thread_id`."""
+        cleaned_tid = thread_id.strip()
+        cleaned_title = title.strip()
+        if not cleaned_tid or not cleaned_title:
+            return False
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE sessions SET title = ? WHERE thread_id = ?",
+                (cleaned_title, cleaned_tid),
+            )
+            return bool(cur.rowcount)
+
+    def set_thread_archived(self, thread_id: str, *, archived: bool) -> bool:
+        """Mark or unmark `thread_id` as user-archived without deleting its history."""
+        cleaned_tid = thread_id.strip()
+        if not cleaned_tid:
+            return False
+        with self._lock, self._conn:
+            if archived:
+                now = _utc_now()
+                cur = self._conn.execute(
+                    """
+                    UPDATE sessions
+                    SET end_reason = 'archived', ended_at = COALESCE(ended_at, ?)
+                    WHERE thread_id = ?
+                    """,
+                    (now, cleaned_tid),
+                )
+                return bool(cur.rowcount)
+            latest = self._conn.execute(
+                """
+                SELECT session_id FROM sessions
+                WHERE thread_id = ?
+                ORDER BY started_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (cleaned_tid,),
+            ).fetchone()
+            if latest is None:
+                return False
+            self._conn.execute(
+                "UPDATE sessions SET end_reason = NULL, ended_at = NULL WHERE session_id = ?",
+                (str(latest["session_id"]),),
+            )
+            return True
+
     def close(self) -> None:
         """Close the underlying SQLite connection (idempotent)."""
         with self._lock:

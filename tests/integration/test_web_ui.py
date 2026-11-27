@@ -89,20 +89,47 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
 
                 headers = {"Authorization": "Bearer web-secret"}
 
-                # 3. Chat turn writes memory and archives turn
+                # 3. Chat turn writes memory and archives turn (also test workspace files & context)
+                (ws / "demo_note.txt").write_text("workspace-context-secret-77", encoding="utf-8")
+                ws_files = client.get("/v1/workspace/files?q=demo_note", headers=headers)
+                assert ws_files.status_code == 200
+                assert any(e["path"] == "demo_note.txt" for e in ws_files.json()["entries"])
+
                 chat_res = client.post(
                     "/v1/chat",
                     headers=headers,
-                    json={"chat_id": "web-1", "text": "Track nebular-beacon-42 in memory"},
+                    json={
+                        "chat_id": "web-1",
+                        "text": "Track nebular-beacon-42 in memory",
+                        "context_paths": ["demo_note.txt"],
+                        "attached_files": [{"name": "extra.md", "content": "uploaded-note-88"}],
+                    },
                 )
                 assert chat_res.status_code == 200
                 assert "nebular-beacon-42" in chat_res.json()["text"]
 
-                # 4. Status & Memory CRUD (add / replace / delete)
+                # 4. Status, Security Mode hot-switch & Memory CRUD (add / replace / delete)
                 st = client.get("/v1/status", headers=headers)
                 assert st.status_code == 200
                 assert st.json()["approval_mode"] == "deny_dangerous"
                 assert st.json()["skills_count"] >= 1
+
+                sec_allow = client.put(
+                    "/v1/security",
+                    headers=headers,
+                    json={"approval_mode": "auto_allow"},
+                )
+                assert sec_allow.status_code == 200
+                assert sec_allow.json()["approval_mode"] == "auto_allow"
+                assert runtime.bundle.approval_policy.approval_mode == "auto_allow"
+
+                sec_deny = client.put(
+                    "/v1/security",
+                    headers=headers,
+                    json={"approval_mode": "deny_dangerous"},
+                )
+                assert sec_deny.status_code == 200
+                assert sec_deny.json()["approval_mode"] == "deny_dangerous"
 
                 mem = client.get("/v1/memory", headers=headers)
                 assert mem.status_code == 200
@@ -218,10 +245,9 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 assert (paths.env_file.stat().st_mode & 0o777) == 0o600
                 assert runtime.config.model.primary == "openai:gpt-4o-mini"
 
-                # 8. Cherry Studio-style Providers CRUD + Activate
+                # 8. Custom Protocol-based Providers CRUD + Activate
                 p_list = client.get("/v1/providers", headers=headers)
                 assert p_list.status_code == 200
-                assert any(p["id"] == "mimo" for p in p_list.json()["providers"])
 
                 p_created = client.post(
                     "/v1/providers",
@@ -248,9 +274,51 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 assert p_activated.json()["active"]["primary"] == "openai:proxy-pro"
                 assert runtime.config.model.primary == "openai:proxy-pro"
 
-                # Builtin provider delete is rejected; custom provider delete succeeds
-                assert client.delete("/v1/providers/mimo", headers=headers).status_code == 400
+                # Custom provider delete succeeds; missing provider returns 404
                 assert client.delete(f"/v1/providers/{pid}", headers=headers).status_code == 200
+                assert client.delete(f"/v1/providers/{pid}", headers=headers).status_code == 404
+
+                # 9. Unified threads list, rename, archive/unarchive, transcript load, and delete
+                threads_res = client.get("/v1/threads", headers=headers)
+                assert threads_res.status_code == 200
+                threads = threads_res.json()["threads"]
+                assert any(t["thread_id"] == "web-1" for t in threads)
+
+                renamed = client.patch(
+                    "/v1/threads/web-1",
+                    headers=headers,
+                    json={"title": "Renamed Web Session"},
+                )
+                assert renamed.status_code == 200
+                assert renamed.json()["thread"]["title"] == "Renamed Web Session"
+
+                archived = client.patch(
+                    "/v1/threads/web-1",
+                    headers=headers,
+                    json={"archived": True},
+                )
+                assert archived.status_code == 200
+                assert archived.json()["thread"]["archived"] is True
+
+                unarchived = client.patch(
+                    "/v1/threads/web-1",
+                    headers=headers,
+                    json={"archived": False},
+                )
+                assert unarchived.status_code == 200
+                assert unarchived.json()["thread"]["archived"] is False
+
+                thread_detail = client.get("/v1/threads/web-1", headers=headers)
+                assert thread_detail.status_code == 200
+                assert any(
+                    "nebular-beacon-42" in m["content"] for m in thread_detail.json()["messages"]
+                )
+
+                del_res = client.delete("/v1/threads/web-1", headers=headers)
+                assert del_res.status_code == 200
+                assert del_res.json()["deleted"] >= 1
+                assert client.get("/v1/threads/web-1", headers=headers).status_code == 404
+                assert client.delete("/v1/threads/web-1", headers=headers).status_code == 404
             finally:
                 runtime.close()
                 archive.close()

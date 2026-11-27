@@ -27,21 +27,11 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
+from luban.cli.input_expander import list_workspace_paths
 from luban.runtime import ApprovalDecision, ApprovalRequired
+from luban.runtime.commands import BUILTIN_SLASH_CATALOG
 
-_BUILTIN_SLASH_ITEMS: tuple[tuple[str, str], ...] = (
-    ("/new", "归档当前段并开启新上下文线程"),
-    ("/resume", "交互式选择并切入历史会话（↑/↓ 选择 · Enter 切入）"),
-    ("/compress", "压缩当前对话历史并切分归档"),
-    ("/usage", "查看当前会话与历史累计 Token 用量"),
-    ("/undo", "撤销上一轮对话状态"),
-    ("/retry", "重发刚才被撤销的问题"),
-    ("/skills", "列出全部内置与用户技能"),
-    ("/model", "会话内热切换模型（如 /model openai:gpt-4o）"),
-    ("/clear", "清屏并重绘顶部状态面板"),
-    ("/help", "显示全部斜杠命令说明"),
-    ("/exit", "退出交互式终端"),
-)
+_BUILTIN_SLASH_ITEMS: tuple[tuple[str, str], ...] = BUILTIN_SLASH_CATALOG
 
 _PROMPT_STYLE = Style.from_dict(
     {
@@ -92,10 +82,26 @@ def _format_args_compact(args: dict[str, Any]) -> str:
 
 
 class HermesSlashCompleter(Completer):
-    """Live `/` slash-command and skill completer with Chinese descriptions."""
+    """Live `/` slash-command, skill, and `@file/@dir` workspace completer."""
 
-    def __init__(self, get_skills: Callable[[], list[dict[str, str]]]) -> None:
+    def __init__(
+        self,
+        get_skills: Callable[[], list[dict[str, str]]],
+        workspace_dir: Path | None = None,
+    ) -> None:
         self._get_skills = get_skills
+        self._workspace_dir = workspace_dir
+        self._path_cache: list[tuple[str, bool]] = []
+        self._path_cache_ts: float = 0.0
+
+    def _get_workspace_paths(self) -> list[tuple[str, bool]]:
+        if self._workspace_dir is None:
+            return []
+        now = time.monotonic()
+        if now - self._path_cache_ts > 3.0 or not self._path_cache:
+            self._path_cache = list_workspace_paths(self._workspace_dir)
+            self._path_cache_ts = now
+        return self._path_cache
 
     def get_completions(
         self,
@@ -104,23 +110,45 @@ class HermesSlashCompleter(Completer):
     ) -> Iterable[Completion]:
         del complete_event
         text = document.text_before_cursor
-        if not text.startswith("/") or " " in text:
+        if text.startswith("/") and " " not in text:
+            needle = text.lower()
+            items: list[tuple[str, str]] = list(_BUILTIN_SLASH_ITEMS)
+            for sk in self._get_skills():
+                name = sk.get("name", "")
+                if name:
+                    desc = (sk.get("description") or "").strip()[:56]
+                    items.append((f"/{name}", f"[技能] {desc}"))
+            for cmd, desc in items:
+                if cmd.lower().startswith(needle):
+                    yield Completion(
+                        cmd,
+                        start_position=-len(text),
+                        display=cmd,
+                        display_meta=desc,
+                    )
             return
-        needle = text.lower()
-        items: list[tuple[str, str]] = list(_BUILTIN_SLASH_ITEMS)
-        for sk in self._get_skills():
-            name = sk.get("name", "")
-            if name:
-                desc = (sk.get("description") or "").strip()[:56]
-                items.append((f"/{name}", f"[技能] {desc}"))
-        for cmd, desc in items:
-            if cmd.lower().startswith(needle):
+
+        # `@file` / `@dir` completion at start of line or after whitespace
+        at_pos = text.rfind("@")
+        if at_pos >= 0 and (at_pos == 0 or text[at_pos - 1].isspace()):
+            query = text[at_pos + 1 :]
+            if " " in query:
+                return
+            q_lower = query.lower()
+            shown = 0
+            for rel_path, is_dir in self._get_workspace_paths():
+                if q_lower and q_lower not in rel_path.lower():
+                    continue
+                token = f"@{rel_path}"
                 yield Completion(
-                    cmd,
-                    start_position=-len(text),
-                    display=cmd,
-                    display_meta=desc,
+                    token,
+                    start_position=-(len(query) + 1),
+                    display=token,
+                    display_meta="📁 目录" if is_dir else "📄 文件",
                 )
+                shown += 1
+                if shown >= 25:
+                    break
 
 
 class TerminalUI:
@@ -147,7 +175,7 @@ class TerminalUI:
 
         self._session: PromptSession[str] = PromptSession(
             history=FileHistory(str(history_file)),
-            completer=HermesSlashCompleter(get_skills),
+            completer=HermesSlashCompleter(get_skills, workspace_dir=workspace_dir),
             complete_while_typing=True,
             key_bindings=kb,
             style=_PROMPT_STYLE,
@@ -166,7 +194,7 @@ class TerminalUI:
         return HTML(
             f" <b>⚡ {model}</b>  │  📁 {self._workspace_label}  │  "
             f"🛡 {mode}  │  📊 in {in_tok} / out {out_tok}  │  "
-            f"<i>/ 补全 · ↑↓ 历史 · Ctrl+C 中断 · Ctrl+D 退出</i> "
+            f"<i>/ 命令 · @ 引用 · ! Shell · Ctrl+C 中断</i> "
         )
 
     def render_banner(self) -> None:
@@ -320,6 +348,99 @@ class TerminalUI:
                 padding=(0, 2),
             )
         )
+
+    def render_shell_result(self, command: str, exit_code: int, output: str) -> None:
+        """Render the result of a `!command` local shell execution."""
+        ok = exit_code == 0
+        border = "#22c55e" if ok else "#ef4444"
+        status_tag = f"[bold {border}]exit {exit_code}[/]"
+        body = Text(output if output else "(无输出)", style="#cbd5e1" if output else "dim #64748b")
+        self.console.print(
+            Panel(
+                body,
+                title=f"[bold #a5b4fc]$ {command}[/]  {status_tag}",
+                subtitle="[dim]输出已带入下一轮对话上下文[/]",
+                border_style=border,
+                box=ROUNDED,
+                padding=(0, 2),
+            )
+        )
+
+    async def select_model(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        current_spec: str,
+    ) -> dict[str, Any] | None:
+        """Open an inline arrow-key model picker and return the chosen provider+model dict."""
+        if not items:
+            return None
+
+        selected_idx = 0
+        for idx, item in enumerate(items):
+            if item["spec"] == current_spec:
+                selected_idx = idx
+                break
+
+        def _render_picker() -> StyleAndTextTuples:
+            fragments: StyleAndTextTuples = [
+                ("class:picker-title", "  ✦ 选择模型  "),
+                ("class:picker-hint", "(↑/↓ 选择 · Enter 热切换 · Esc/q 取消)\n\n"),
+            ]
+            for idx, item in enumerate(items):
+                is_sel = idx == selected_idx
+                prefix = "  ❯ " if is_sel else "    "
+                cur_tag = " (当前)" if item["spec"] == current_spec else ""
+                key_tag = "✓ 密钥就绪" if item["ready"] else "未配密钥"
+                primary = f"{prefix}{item['model_id']}{cur_tag}"
+                meta = f"  [{item['provider_name']} · {item['protocol']} · {key_tag}]\n"
+                if is_sel:
+                    fragments.append(("class:picker-selected", primary))
+                    fragments.append(("class:picker-selected-meta", meta))
+                else:
+                    fragments.append(("class:picker-item", primary))
+                    fragments.append(("class:picker-meta", meta))
+            return fragments
+
+        kb = KeyBindings()
+
+        @kb.add("up")
+        @kb.add("k")
+        def _up(event: Any) -> None:
+            nonlocal selected_idx
+            del event
+            selected_idx = (selected_idx - 1) % len(items)
+
+        @kb.add("down")
+        @kb.add("j")
+        def _down(event: Any) -> None:
+            nonlocal selected_idx
+            del event
+            selected_idx = (selected_idx + 1) % len(items)
+
+        @kb.add("enter")
+        def _confirm(event: Any) -> None:
+            event.app.exit(result=items[selected_idx])
+
+        @kb.add("escape")
+        @kb.add("q")
+        @kb.add("c-c")
+        @kb.add("c-d")
+        def _cancel(event: Any) -> None:
+            event.app.exit(result=None)
+
+        body = Window(
+            content=FormattedTextControl(_render_picker),
+            dont_extend_height=True,
+        )
+        app: Application[Any] = Application(
+            layout=Layout(HSplit([body])),
+            key_bindings=kb,
+            style=_PROMPT_STYLE,
+            full_screen=False,
+            erase_when_done=True,
+        )
+        return await app.run_async()
 
     def print_goodbye(self, thread_id: str | None = None) -> None:
         self.console.print(Text("\n再见！会话历史已自动归档。", style="dim #94a3b8"))

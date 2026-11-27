@@ -22,6 +22,7 @@ from luban.config import (
 )
 from luban.memory import ENTRY_DELIMITER
 from luban.runtime import AgentSessionRuntime
+from luban.runtime.input_expander import list_workspace_paths
 from luban.skills import (
     DEFAULT_SKILLS_DIR,
     SkillManager,
@@ -43,6 +44,9 @@ _STATIC_MIME: dict[str, str] = {
     ".js": "application/javascript; charset=utf-8",
     ".html": "text/html; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
 }
 
 
@@ -51,6 +55,12 @@ class MemoryAddRequest(BaseModel):
 
     target: Literal["memory", "user"]
     content: str = Field(min_length=1)
+
+
+class SecurityModeUpdateRequest(BaseModel):
+    """Payload for `PUT /v1/security`."""
+
+    approval_mode: Literal["deny_dangerous", "auto_allow"]
 
 
 class MemoryReplaceRequest(BaseModel):
@@ -305,6 +315,32 @@ def mount_web_ui(
             headers={"Cache-Control": "no-cache"},
         )
 
+    @app.put("/v1/security", dependencies=auth_dep)
+    async def update_security_mode(req: SecurityModeUpdateRequest) -> dict[str, Any]:
+        active_mode = runtime.set_approval_mode(req.approval_mode)
+        label = "高危拦截" if active_mode == "deny_dangerous" else "全部放行"
+        return {
+            "approval_mode": active_mode,
+            "message": f"安全策略已切换为：{label}",
+        }
+
+    @app.get("/v1/workspace/files", dependencies=auth_dep)
+    async def workspace_files(
+        q: str = Query(default="", max_length=200),
+        limit: int = Query(default=60, ge=1, le=200),
+    ) -> dict[str, Any]:
+        needle = q.strip().lower()
+        entries = list_workspace_paths(runtime.workspace_dir, max_entries=600)
+        matched = [
+            {"path": rel, "is_dir": is_dir}
+            for rel, is_dir in entries
+            if not needle or needle in rel.lower()
+        ][:limit]
+        return {
+            "workspace": str(runtime.workspace_dir),
+            "entries": matched,
+        }
+
     @app.get("/v1/status", dependencies=auth_dep)
     async def inspector_status() -> dict[str, Any]:
         cfg = runtime.config
@@ -397,6 +433,7 @@ def mount_web_ui(
                 protocol=req.protocol,
                 base_url=req.base_url,
                 models=req.models,
+                active_model=runtime.config.model,
             )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -490,7 +527,11 @@ def mount_web_ui(
         )
         _apply_and_persist_model(runtime, new_model_cfg)
         if model_id not in entry.models:
-            store.update_provider(provider_id, models=[*entry.models, model_id])
+            store.update_provider(
+                provider_id,
+                models=[*entry.models, model_id],
+                active_model=runtime.config.model,
+            )
         return {
             "message": f"已切换到 {entry.name} / {model_id}",
             **_providers_payload(runtime, store),

@@ -67,7 +67,19 @@ luban sessions list
 luban sessions search "关键词"
 ```
 
-### 2.3 离线开发测试（无需 API Key）
+### 2.3 打包与分发（`.whl`）
+
+```bash
+# 构建纯 Python Wheel 包（自动包含 Web 前端静态资源与内置技能，输出至 dist/）
+uv build --wheel
+
+# 目标用户安装（需 Python >= 3.11）
+pip install dist/luban-0.1.0-py3-none-any.whl
+# 或使用 uv 独立环境安装（推荐）
+uv tool install dist/luban-0.1.0-py3-none-any.whl
+```
+
+### 2.4 离线开发测试（无需 API Key）
 
 ```bash
 .venv/bin/pytest -q -W error

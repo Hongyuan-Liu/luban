@@ -37,69 +37,7 @@ class ProviderEntry(BaseModel):
     requires_key: bool = True
 
 
-DEFAULT_PROVIDERS: tuple[ProviderEntry, ...] = (
-    ProviderEntry(
-        id="mimo",
-        name="小米 MiMo",
-        protocol="openai",
-        base_url="https://token-plan-cn.xiaomimimo.com/v1",
-        api_key_env="MIMO_API_KEY",
-        models=["mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed", "mimo-v2.6-flash"],
-        builtin=True,
-    ),
-    ProviderEntry(
-        id="openai",
-        name="OpenAI",
-        protocol="openai",
-        base_url="https://api.openai.com/v1",
-        api_key_env="OPENAI_API_KEY",
-        models=["gpt-4o", "gpt-4o-mini", "o3-mini"],
-        builtin=True,
-    ),
-    ProviderEntry(
-        id="anthropic",
-        name="Anthropic",
-        protocol="anthropic",
-        base_url="",
-        api_key_env="ANTHROPIC_API_KEY",
-        models=[
-            "claude-sonnet-4-20250514",
-            "claude-3-7-sonnet-latest",
-            "claude-3-5-haiku-latest",
-        ],
-        builtin=True,
-    ),
-    ProviderEntry(
-        id="deepseek",
-        name="DeepSeek",
-        protocol="openai",
-        base_url="https://api.deepseek.com/v1",
-        api_key_env="DEEPSEEK_API_KEY",
-        models=["deepseek-chat", "deepseek-reasoner"],
-        builtin=True,
-    ),
-    ProviderEntry(
-        id="gemini",
-        name="Google Gemini",
-        protocol="google_genai",
-        base_url="",
-        api_key_env="GOOGLE_API_KEY",
-        models=["gemini-2.5-pro", "gemini-2.5-flash"],
-        builtin=True,
-    ),
-    ProviderEntry(
-        id="ollama",
-        name="Ollama (本地)",
-        protocol="openai",
-        base_url="http://127.0.0.1:11434/v1",
-        api_key_env="OLLAMA_API_KEY",
-        models=["qwen2.5:14b", "llama3.3:latest"],
-        builtin=True,
-        requires_key=False,
-    ),
-)
-
-_BUILTIN_IDS = frozenset(p.id for p in DEFAULT_PROVIDERS)
+DEFAULT_PROVIDERS: tuple[ProviderEntry, ...] = ()
 
 
 def make_provider_slug(name: str) -> str:
@@ -182,33 +120,25 @@ class ProviderStore:
             raise
 
     def list_providers(self, active_model: ModelConfig | None = None) -> list[ProviderEntry]:
-        """Return merged builtin + custom providers, ensuring active config is represented."""
+        """Return user-configured custom providers, ensuring active config is represented."""
         saved = self._read_raw()
-        ordered: list[ProviderEntry] = []
-        seen: set[str] = set()
-        for default_p in DEFAULT_PROVIDERS:
-            if default_p.id in saved:
-                merged = saved[default_p.id].model_copy(update={"builtin": True})
-                ordered.append(merged)
-            else:
-                ordered.append(default_p.model_copy())
-            seen.add(default_p.id)
-        for pid, entry in saved.items():
-            if pid not in seen:
-                ordered.append(entry.model_copy(update={"builtin": False}))
-                seen.add(pid)
+        ordered: list[ProviderEntry] = [
+            entry.model_copy(update={"builtin": False}) for entry in saved.values()
+        ]
 
         if active_model is not None:
             proto, model_id = split_model_spec(active_model.primary)
             matched = self.match_provider(ordered, active_model)
             if matched is not None and model_id and model_id not in matched.models:
                 matched.models = [model_id, *matched.models]
-            elif matched is None and model_id:
+            elif (
+                matched is None and model_id and (active_model.base_url or active_model.api_key_env)
+            ):
                 env_var = active_model.api_key_env or derive_env_var("custom")
                 ordered.append(
                     ProviderEntry(
                         id="active-custom",
-                        name="当前自定义服务商",
+                        name="当前模型服务",
                         protocol=proto
                         if proto in ("openai", "anthropic", "google_genai")
                         else "openai",
@@ -291,9 +221,10 @@ class ProviderStore:
         protocol: ProviderProtocol | None = None,
         base_url: str | None = None,
         models: list[str] | None = None,
+        active_model: ModelConfig | None = None,
     ) -> ProviderEntry | None:
         """Update an existing provider's metadata, endpoint, or model list."""
-        entries = self.list_providers()
+        entries = self.list_providers(active_model)
         for idx, existing in enumerate(entries):
             if existing.id != provider_id:
                 continue
@@ -316,9 +247,7 @@ class ProviderStore:
         return None
 
     def delete_provider(self, provider_id: str) -> bool:
-        """Delete a custom provider (builtin providers cannot be deleted)."""
-        if provider_id in _BUILTIN_IDS:
-            raise ValueError("内置服务商不可删除。")
+        """Delete a configured provider by ID."""
         entries = self.list_providers()
         remaining = [p for p in entries if p.id != provider_id]
         if len(remaining) == len(entries):

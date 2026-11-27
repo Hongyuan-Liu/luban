@@ -42,7 +42,7 @@ from luban.storage import SessionArchive
 from luban.tools import ToolContext, build_default_registry
 
 _HERMES_BASE_SYSTEM_PROMPT = (
-    "You are Hermes, a helpful, accurate, and security-conscious coding and research assistant.\n\n"
+    "You are Luban (鲁班), a helpful, accurate, and security-conscious coding and research assistant.\n\n"
     "Tool & Execution Guidelines:\n"
     "- File tools (`ls`, `read_file`, `edit_file`, `write_file`, `glob`, `grep`) use virtual paths "
     "rooted at `/` (the current workspace root), while `execute` runs shell commands in the workspace directory.\n"
@@ -262,7 +262,7 @@ def build_hermes_agent(
         backend=backend,
         interrupt_on=approval_policy.to_interrupt_on(),
         checkpointer=checkpointer,
-        name="hermes",
+        name="luban",
     )
 
     return HermesAgentBundle(

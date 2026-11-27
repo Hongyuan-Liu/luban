@@ -29,6 +29,18 @@ def _build_init_kwargs(config: ModelConfig) -> dict[str, Any]:
     return kwargs
 
 
+def _init_model_or_hint(spec: str, kwargs: dict[str, Any]) -> Any:
+    try:
+        return init_chat_model(spec, **kwargs)
+    except ImportError as exc:
+        if spec.startswith("google_genai:"):
+            raise ImportError(
+                'Google Gemini 协议需要额外安装依赖：uv pip install "luban[google]" '
+                "（或 pip install langchain-google-genai）"
+            ) from exc
+        raise
+
+
 def create_chat_model(
     config: ModelConfig,
     *,
@@ -40,7 +52,7 @@ def create_chat_model(
         raise ValueError("Model identifier must not be empty.")
 
     kwargs = _build_init_kwargs(config)
-    primary = cast(BaseChatModel, init_chat_model(primary_spec, **kwargs))
+    primary = cast(BaseChatModel, _init_model_or_hint(primary_spec, kwargs))
 
     fallback_specs = list(
         dict.fromkeys(
@@ -52,7 +64,7 @@ def create_chat_model(
     if not fallback_specs:
         return primary
 
-    fallback_models = [init_chat_model(spec, **kwargs) for spec in fallback_specs]
+    fallback_models = [_init_model_or_hint(spec, kwargs) for spec in fallback_specs]
     return cast(BaseChatModel, primary.with_fallbacks(fallback_models))
 
 

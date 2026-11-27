@@ -16,8 +16,13 @@ import click
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from luban.cli.commands import open_mcp_tools
+from luban.cli.input_expander import (
+    expand_at_references,
+    format_shell_context,
+    run_local_shell,
+)
 from luban.cli.tui import TerminalUI
-from luban.config import HermesConfig, HermesPaths
+from luban.config import HermesConfig, HermesPaths, save_config
 from luban.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
@@ -33,6 +38,7 @@ from luban.runtime import (
 from luban.runtime.commands import list_resumable_sessions
 from luban.storage import open_checkpointer
 from luban.tools import MCPLoader
+from luban.web.providers import ProviderStore
 
 _APPROVAL_OPTIONS_LINE = "Options: [y] allow / [s] session / [a] permanent / [n] deny / [e] edit"
 _EXIT_COMMANDS = frozenset({"/exit", "/quit"})
@@ -104,6 +110,7 @@ async def run_repl(
     paths.ensure_dirs()
     current_thread_id = thread_id or f"thread-{uuid.uuid4().hex[:12]}"
     pending_pinned_skills: list[str] = []
+    pending_shell_contexts: list[str] = []
 
     async with (
         open_checkpointer(paths.checkpoints_db) as checkpointer,
@@ -189,10 +196,36 @@ async def run_repl(
                             f"Goodbye. Resume with: luban -c  or  luban --resume {current_thread_id}"
                         )
                     break
-                if stripped.lower() == "/clear" and tui is not None:
-                    tui.clear_screen()
+
+                # `!command` — execute local shell command and attach output to next turn context
+                if stripped.startswith("!"):
+                    shell_cmd = stripped[1:].strip()
+                    if not shell_cmd:
+                        msg = "用法：!<Shell命令>（如 !git status、!pytest -q）"
+                        if tui is not None:
+                            tui.print_command_output(msg)
+                        else:
+                            emit_line(msg)
+                        continue
+                    exit_code, shell_out = await run_local_shell(
+                        shell_cmd,
+                        workspace_dir,
+                        timeout=config.shell_timeout,
+                    )
+                    pending_shell_contexts.append(
+                        format_shell_context(shell_cmd, exit_code, shell_out)
+                    )
+                    if len(pending_shell_contexts) > 3:
+                        pending_shell_contexts[:] = pending_shell_contexts[-3:]
+                    if tui is not None:
+                        tui.render_shell_result(shell_cmd, exit_code, shell_out)
+                    else:
+                        emit_line(f"$ {shell_cmd} (exit {exit_code})")
+                        if shell_out:
+                            emit_line(shell_out)
                     continue
-                if stripped.lower() == "/resume" and tui is not None:
+
+                if stripped.lower() in {"/resume", "/sessions"} and tui is not None:
                     sessions = list_resumable_sessions(runtime.session_archive, limit=15)
                     if not sessions:
                         tui.print_command_output("暂无可恢复的历史会话。")
@@ -217,6 +250,7 @@ async def run_repl(
                         continue
                     current_thread_id = chosen.thread_id
                     pending_pinned_skills.clear()
+                    pending_shell_contexts.clear()
                     cached_skills = runtime.discover_skills()
                     transcript = runtime.session_archive.get_session_transcript(chosen.session_id)
                     tui.render_resumed_session(
@@ -224,10 +258,53 @@ async def run_repl(
                     )
                     continue
 
+                if stripped.lower() in {"/model", "/models"} and tui is not None:
+                    store = ProviderStore(paths.home / "providers.json")
+                    providers = store.list_providers(runtime.config.model)
+                    model_items: list[dict[str, Any]] = []
+                    for prov in providers:
+                        ready = (not prov.requires_key) or bool(os.environ.get(prov.api_key_env))
+                        for mid in prov.models:
+                            model_items.append(
+                                {
+                                    "provider_id": prov.id,
+                                    "provider_name": prov.name,
+                                    "protocol": prov.protocol,
+                                    "model_id": mid,
+                                    "spec": f"{prov.protocol}:{mid}",
+                                    "base_url": prov.base_url or None,
+                                    "api_key_env": prov.api_key_env,
+                                    "ready": ready,
+                                }
+                            )
+                    chosen_model = await tui.select_model(
+                        model_items, current_spec=runtime.current_model_name()
+                    )
+                    if chosen_model is None:
+                        tui.on_status("已取消切换模型。")
+                        continue
+                    try:
+                        updated_model = runtime.config.model.model_copy(
+                            update={
+                                "primary": chosen_model["spec"],
+                                "base_url": chosen_model["base_url"],
+                                "api_key_env": chosen_model["api_key_env"],
+                            }
+                        )
+                        runtime.update_model_config(updated_model)
+                        save_config(paths, runtime.config)
+                        tui.on_status(
+                            f"已切换模型为 {chosen_model['spec']}（{chosen_model['provider_name']}）"
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        tui.on_error(f"切换模型失败：{exc}")
+                    continue
+
                 prompt_to_run: str | None = stripped
                 turn_skills: list[str] | None = None
+                is_slash_input = stripped.startswith("/")
 
-                if stripped.startswith("/"):
+                if is_slash_input:
                     try:
                         cmd_res = await runtime.handle_slash_command(current_thread_id, stripped)
                     except Exception as exc:  # noqa: BLE001 - keep REPL alive on command failure
@@ -239,9 +316,12 @@ async def run_repl(
                     if cmd_res.new_thread_id is not None:
                         current_thread_id = cmd_res.new_thread_id
                         pending_pinned_skills.clear()
+                        pending_shell_contexts.clear()
                         if tui is not None:
                             cached_skills = runtime.discover_skills()
-                            if stripped.lower().startswith("/resume "):
+                            if cmd_res.clear_screen:
+                                tui.clear_screen()
+                            if stripped.lower().startswith(("/resume ", "/sessions ")):
                                 matched = next(
                                     (
                                         s
@@ -278,6 +358,22 @@ async def run_repl(
                     if cmd_res.forwarded_prompt is None:
                         continue
                     prompt_to_run = cmd_res.forwarded_prompt
+
+                # Expand `@file/@dir` references for normal user prompts
+                if not is_slash_input and prompt_to_run:
+                    prompt_to_run, ref_labels = expand_at_references(prompt_to_run, workspace_dir)
+                    if ref_labels:
+                        ref_note = f"已引用上下文：{', '.join(ref_labels)}"
+                        if tui is not None:
+                            tui.on_status(ref_note)
+                        else:
+                            emit_line(f"[ref] {', '.join(ref_labels)}")
+
+                # Attach any pending `!command` local shell outputs to this turn
+                if pending_shell_contexts and prompt_to_run:
+                    shell_prefix = "\n\n".join(pending_shell_contexts)
+                    pending_shell_contexts.clear()
+                    prompt_to_run = f"{shell_prefix}\n\n{prompt_to_run}"
 
                 if pending_pinned_skills:
                     turn_skills = list(pending_pinned_skills)
