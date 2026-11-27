@@ -7,7 +7,7 @@
 ## 1. 核心特性
 
 - **极速终端体验（`luban`）**：Rich + Prompt Toolkit 交互式 TUI，支持实时 `/` 斜杠命令与技能补全、Markdown 流式渲染、工具调用折叠时间线、交互式上下键 `/resume` 历史会话选择器、`-c` / `--resume <id>` 一键续接会话，以及双 `Ctrl+C` 快速强制退出。
-- **零构建轻量三栏 Web 工作台（`luban web`）**：内置 Cherry Studio 风格 **Provider & 模型配置中心**（服务商预设、远程拉取 `/models`、热切换、`0600` `.env` 安全写密钥），支持 SSE 流式对话以及「记忆 / 技能 / 系统」三栏在线管理。
+- **零构建轻量三栏 Web 工作台（`luban web`）**：干净克制的单色极简界面，内置**自定义协议模型服务配置中心**（支持 OpenAI 兼容 / Anthropic / Google Gemini 协议、远程拉取 `/models`、热切换、`0600` `.env` 安全写密钥），支持无闪烁 SSE 流式对话、会话重命名/归档/删除、`+` 工作区文件挂载与本机上传、安全策略热切换，以及右侧「记忆 / 技能 / 系统」在线管理。
 - **通用技能生态（`luban skills`）**：渐进披露 `SKILL.md` 机制 + 同会话 `/<skill-name>` 热 Pin（不破坏 Prompt Cache），支持 `luban skills install <owner/repo|git_url|本地目录>` 一键导入整个技能包（如 `superpowers`）并通过 `luban skills remove <pack>` 整包卸载。
 - **Hermes 灵魂内核**：
   - **Prompt Cache 守恒**：单会话内冻结上下文、记忆与技能索引，稳定命中高比例缓存；
@@ -75,6 +75,8 @@ uv build --wheel
 
 # 目标用户安装（需 Python >= 3.11）
 pip install dist/luban-0.1.0-py3-none-any.whl
+# 如需使用 Google Gemini 原生协议，附加 [google] 可选依赖：
+pip install "dist/luban-0.1.0-py3-none-any.whl[google]"
 # 或使用 uv 独立环境安装（推荐）
 uv tool install dist/luban-0.1.0-py3-none-any.whl
 ```
@@ -103,11 +105,11 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 │   ├── middleware/                  # 冻结上下文、冻结记忆、渐进技能、增量归档、非交互拦截
 │   ├── agent/                       # build_hermes_agent、正则 grep 后端、ModelFactory、SubAgents
 │   ├── runtime/                     # 异步流式状态机、HITL 恢复、/resume /undo /retry /compress
-│   ├── web/                         # 本地 FastAPI 服务、Cherry Studio Provider 管理、零构建前端
-│   │   └── static/                  # index.html / styles.css / markdown.js / app.js / inspector.js / providers.js
+│   ├── web/                         # 本地 FastAPI 服务、自定义协议模型管理、零构建前端
+│   │   └── static/                  # index.html / styles.css / logo.png / markdown.js / app.js / sidebar.js / composer.js / inspector.js / providers.js
 │   └── cli/                         # Click CLI、Rich + Prompt Toolkit TUI、交互式会话选择器
-├── tests/                           # 纯离线单元与端到端集成测试（77 用例）
-├── docs/                            # 使用手册、架构研究文档与 SWE-bench 评测报告
+├── tests/                           # 纯离线单元与端到端集成测试（81 用例）
+├── docs/                            # 使用手册、演进规划、架构研究文档与 SWE-bench 评测报告
 ├── evals/                           # SWE-bench Lite 双端可复现评测框架
 └── pyproject.toml
 ```
@@ -119,6 +121,7 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 | 文档 | 内容 |
 | --- | --- |
 | [使用手册](docs/USAGE.md) | 零废话日常使用指南（CLI、Web 模型配置、技能包安装、MCP） |
+| [演进规划](docs/ROADMAP.md) | 当前项目审查结论与 P0–P3 阶段性迭代路线图 |
 | [第 0–5 章架构导读](docs/00-hermes-feature-map.md) | Hermes 工程机制拆解、DeepAgents SDK 映射、Prompt Cache 守恒、自学习闭环与 HITL 踩坑笔记 |
 | [第 6 章同题实测](docs/06-feature-comparison-and-benchmark.md) | 与原版 Hermes 的功能对照及真实模型 5 场景对比 |
 | [第 7 章 SWE-bench Lite 评测](docs/07-swebench-lite-25-evaluation.md) | 权威 SWE-bench Lite 25 题分层评测与官方 Docker 判分报告（脚本见 [evals/swebench/](evals/swebench/README.md)） |
