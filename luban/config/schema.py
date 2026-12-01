@@ -80,6 +80,14 @@ class MCPServerConfig(BaseModel):
     enabled: bool = True
 
 
+class LoopConfig(BaseModel):
+    """Execution bounds and tool failure circuit-breaker thresholds."""
+
+    max_iterations: int = 30
+    max_turn_seconds: int = 300
+    max_consecutive_tool_failures: int = 3
+
+
 class HermesConfig(BaseModel):
     """Top-level behavioral configuration persisted in `config.yaml`."""
 
@@ -91,4 +99,5 @@ class HermesConfig(BaseModel):
     toolsets: ToolsetsConfig = Field(default_factory=ToolsetsConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
+    loop: LoopConfig = Field(default_factory=LoopConfig)
     shell_timeout: int = 120

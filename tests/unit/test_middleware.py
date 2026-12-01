@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.graph import private_state_field_names
 from langchain.agents import create_agent
@@ -583,3 +584,97 @@ def test_learning_nudge_config_toggle_defaults() -> None:
 
     cfg_off = HermesConfig(memory={"learning_nudge_enabled": False})  # type: ignore[arg-type]
     assert cfg_off.memory.learning_nudge_enabled is False
+
+
+def test_loop_guard_config_defaults_and_circuit_breaker() -> None:
+    from luban.config import HermesConfig, LoopConfig
+    from luban.middleware import LoopCircuitBreakerError, LoopGuardMiddleware
+
+    cfg = HermesConfig()
+    assert isinstance(cfg.loop, LoopConfig)
+    assert cfg.loop.max_iterations == 30
+    assert cfg.loop.max_turn_seconds == 300
+    assert cfg.loop.max_consecutive_tool_failures == 3
+
+    mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=True)
+    req = _make_tool_call_request("execute", {"command": "false"}, call_id="c1")
+    err_msg = ToolMessage(content="Error: exit code 1", tool_call_id="c1", status="error")
+
+    # Failure 1 passes through
+    res1 = mw.wrap_tool_call(req, lambda _r: err_msg)
+    assert res1 is err_msg
+
+    # Failure 2 on same tool trips circuit breaker
+    with pytest.raises(LoopCircuitBreakerError) as exc_info:
+        mw.wrap_tool_call(req, lambda _r: err_msg)
+    assert exc_info.value.tool_name == "execute"
+    assert exc_info.value.failure_count == 2
+
+    # Subagent mode (raise_on_trip=False) returns structured ToolMessage instead of raising
+    sub_mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=False)
+    sub_mw.wrap_tool_call(req, lambda _r: err_msg)
+    tripped_msg = sub_mw.wrap_tool_call(req, lambda _r: err_msg)
+    assert isinstance(tripped_msg, ToolMessage)
+    assert "circuit breaker" in str(tripped_msg.content).lower()
+
+
+def test_loop_guard_middleware_resets_prefixes_exceptions_and_async() -> None:
+    from luban.middleware import LoopCircuitBreakerError, LoopGuardMiddleware, LoopGuardState
+
+    priv = private_state_field_names(LoopGuardState)
+    assert {"loop_consecutive_failures", "loop_last_failed_tool"}.issubset(priv)
+
+    mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=True)
+    req_exec = _make_tool_call_request("execute", {"command": "false"}, call_id="c1")
+    req_read = _make_tool_call_request("read_file", {"path": "x"}, call_id="c2")
+
+    # Text prefix failure ("Command blocked", "Exit code: 1") even with status="success"
+    blocked_msg = ToolMessage(content="Command blocked by policy", tool_call_id="c1")
+    assert mw.wrap_tool_call(req_exec, lambda _r: blocked_msg) is blocked_msg
+
+    # Success on another tool resets the counter
+    ok_read = ToolMessage(content="file content", tool_call_id="c2")
+    assert mw.wrap_tool_call(req_read, lambda _r: ok_read) is ok_read
+
+    # "Exit code: 0" is NOT treated as failure; "Exit code: 2" IS
+    exit_zero = ToolMessage(content="Exit code: 0", tool_call_id="c1")
+    assert mw.wrap_tool_call(req_exec, lambda _r: exit_zero) is exit_zero
+    exit_two = ToolMessage(content="Exit code: 2\nfailed", tool_call_id="c1")
+    assert mw.wrap_tool_call(req_exec, lambda _r: exit_two) is exit_two
+
+    # Different tool failing switches tracked tool rather than tripping immediately
+    err_read = ToolMessage(content="Error: file not found", tool_call_id="c2")
+    assert mw.wrap_tool_call(req_read, lambda _r: err_read) is err_read
+
+    # before_agent resets counters and private state
+    upd = mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+    assert upd == {"loop_consecutive_failures": 0, "loop_last_failed_tool": None}
+
+    # Raised exceptions count as failures and trip at threshold
+    def _boom(_r: ToolCallRequest) -> ToolMessage:
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        mw.wrap_tool_call(req_exec, _boom)
+    with pytest.raises(LoopCircuitBreakerError) as exc_info:
+        mw.wrap_tool_call(req_exec, _boom)
+    assert exc_info.value.tool_name == "execute"
+    assert exc_info.value.failure_count == 2
+    assert "boom" in exc_info.value.last_error
+
+    # Async hooks: abefore_agent + awrap_tool_call
+    async def _run() -> None:
+        aupd = await mw.abefore_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+        assert aupd == {"loop_consecutive_failures": 0, "loop_last_failed_tool": None}
+
+        async def _afail(_r: ToolCallRequest) -> ToolMessage:
+            return ToolMessage(content="Error: async fail", tool_call_id="c1", status="error")
+
+        first = await mw.awrap_tool_call(req_exec, _afail)
+        assert isinstance(first, ToolMessage)
+        with pytest.raises(LoopCircuitBreakerError) as aexc:
+            await mw.awrap_tool_call(req_exec, _afail)
+        assert aexc.value.tool_name == "execute"
+        assert aexc.value.failure_count == 2
+
+    asyncio.run(_run())

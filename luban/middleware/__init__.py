@@ -11,6 +11,11 @@ from luban.middleware.learning_nudge import (
     LearningNudgeMiddleware,
     LearningNudgeState,
 )
+from luban.middleware.loop_guard import (
+    LoopCircuitBreakerError,
+    LoopGuardMiddleware,
+    LoopGuardState,
+)
 from luban.middleware.memory import (
     HermesMemoryMiddleware,
     HermesMemoryState,
@@ -30,6 +35,9 @@ __all__ = [
     "HermesSkillsMiddleware",
     "LearningNudgeMiddleware",
     "LearningNudgeState",
+    "LoopCircuitBreakerError",
+    "LoopGuardMiddleware",
+    "LoopGuardState",
     "SessionArchiveMiddleware",
     "SessionArchiveState",
 ]
