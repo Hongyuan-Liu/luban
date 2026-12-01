@@ -276,16 +276,21 @@ def create_web_app(
             return {"thread_id": thread_id, "text": reply}
 
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+        done_emitted = False
 
         async def _on_event(ev: RuntimeEvent) -> None:
-            await queue.put(_serialize_event(ev))
+            nonlocal done_emitted
+            ev_name, payload = _serialize_event(ev)
+            if ev_name == "done":
+                done_emitted = True
+            await queue.put((ev_name, payload))
 
         async def _producer() -> None:
             try:
                 thread_id, reply = await sessions.handle_chat(
                     req.chat_id, prompt_text, on_event=_on_event
                 )
-                if req.text.strip().startswith("/"):
+                if not done_emitted:
                     await queue.put(("done", {"thread_id": thread_id, "text": reply}))
             except Exception as exc:  # noqa: BLE001 - forward turn errors over SSE stream
                 await queue.put(("error", {"error": str(exc)}))

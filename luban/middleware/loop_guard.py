@@ -1,9 +1,12 @@
-"""Consecutive tool failure circuit-breaker middleware."""
+"""Consecutive tool failure circuit-breaker and iteration-limit middleware."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Annotated, Any, NotRequired
 
 from langchain.agents.middleware.types import (
@@ -17,11 +20,40 @@ from langchain.agents.middleware.types import (
     omit_payload,
 )
 from langchain_core.messages import ToolMessage
+from langgraph.errors import GraphBubbleUp
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 _ERROR_PREFIXES: tuple[str, ...] = ("Error:", "Command blocked")
 _EXIT_CODE_RE = re.compile(r"^Exit code:?\s*(-?\d+)")
+_COMMAND_FAILED_EXIT_CODE_RE = re.compile(r"\[Command failed with exit code (-?\d+)\]")
+
+
+@dataclass
+class _TurnGuardState:
+    """Mutable per-turn counters stored in a `ContextVar` for concurrency isolation."""
+
+    failures: int = 0
+    last_tool: str | None = None
+    model_calls: int = 0
+
+
+# Per-turn registry mapping `id(middleware)` -> `_TurnGuardState`.
+# Entered by `AgentSessionRuntime.run_turn` so LangGraph's per-node asyncio tasks
+# share a single mutable counter object for the turn while concurrent turns stay isolated.
+_TURN_GUARD_REGISTRY: ContextVar[dict[int, _TurnGuardState] | None] = ContextVar(
+    "luban_loop_guard_registry", default=None
+)
+
+
+@contextmanager
+def loop_guard_turn_scope() -> Iterator[None]:
+    """Bind a fresh per-turn loop-guard counter registry for the active async context."""
+    token = _TURN_GUARD_REGISTRY.set({})
+    try:
+        yield
+    finally:
+        _TURN_GUARD_REGISTRY.reset(token)
 
 
 class LoopCircuitBreakerError(RuntimeError):
@@ -35,6 +67,14 @@ class LoopCircuitBreakerError(RuntimeError):
             f"Circuit breaker tripped for tool '{tool_name}' after "
             f"{failure_count} consecutive failures: {last_error}"
         )
+
+
+class LoopIterationLimitError(RuntimeError):
+    """Raised when a turn exceeds its configured model-call iteration budget."""
+
+    def __init__(self, max_iterations: int) -> None:
+        self.max_iterations = max_iterations
+        super().__init__(f"Turn exceeded maximum iteration limit ({max_iterations} iterations).")
 
 
 class LoopGuardState(AgentState):
@@ -73,7 +113,15 @@ def _failure_reason_from_message(message: ToolMessage) -> str | None:
     text = _extract_text(message.content).lstrip()
     if getattr(message, "status", None) == "error":
         return text or "Tool returned error status"
+    artifact = getattr(message, "artifact", None)
+    if isinstance(artifact, Mapping):
+        exit_code = artifact.get("exit_code")
+        if exit_code not in (None, 0):
+            return text or f"Tool exited with code {exit_code}"
     if text.startswith(_ERROR_PREFIXES) or _is_nonzero_exit_code_prefix(text):
+        return text
+    cmd_fail = _COMMAND_FAILED_EXIT_CODE_RE.search(text)
+    if cmd_fail is not None and int(cmd_fail.group(1)) != 0:
         return text
     return None
 
@@ -91,7 +139,7 @@ def _failure_reason_from_result(result: ToolMessage | Command[Any]) -> str | Non
 
 
 class LoopGuardMiddleware(AgentMiddleware[LoopGuardState, ContextT, ResponseT]):
-    """Detect and break consecutive tool failure loops within an agent turn."""
+    """Detect consecutive tool failure loops and enforce exact per-turn iteration limits."""
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
     state_schema = LoopGuardState
@@ -100,21 +148,46 @@ class LoopGuardMiddleware(AgentMiddleware[LoopGuardState, ContextT, ResponseT]):
         self,
         max_consecutive_failures: int = 3,
         raise_on_trip: bool = True,
+        max_iterations: int | None = None,
     ) -> None:
         self._max_consecutive_failures = max(1, int(max_consecutive_failures))
         self._raise_on_trip = bool(raise_on_trip)
-        self._failures: int = 0
-        self._last_tool: str | None = None
+        self._max_iterations = max(1, int(max_iterations)) if max_iterations is not None else None
+        self._turn_state: ContextVar[_TurnGuardState | None] = ContextVar(
+            f"luban_loop_guard_state_{id(self)}", default=None
+        )
+
+    def _reset_state(self) -> _TurnGuardState:
+        fresh = _TurnGuardState()
+        registry = _TURN_GUARD_REGISTRY.get()
+        if registry is not None:
+            registry[id(self)] = fresh
+        else:
+            self._turn_state.set(fresh)
+        return fresh
+
+    def _get_state(self) -> _TurnGuardState:
+        registry = _TURN_GUARD_REGISTRY.get()
+        if registry is not None:
+            st = registry.get(id(self))
+            if st is None:
+                st = _TurnGuardState()
+                registry[id(self)] = st
+            return st
+        st = self._turn_state.get()
+        if st is None:
+            st = _TurnGuardState()
+            self._turn_state.set(st)
+        return st
 
     def before_agent(
         self,
         state: LoopGuardState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
-        """Reset per-turn failure counter and private loop-guard state."""
+        """Reset per-turn failure/iteration counters and private loop-guard state."""
         del state, runtime
-        self._failures = 0
-        self._last_tool = None
+        self._reset_state()
         return {
             "loop_consecutive_failures": 0,
             "loop_last_failed_tool": None,
@@ -125,12 +198,34 @@ class LoopGuardMiddleware(AgentMiddleware[LoopGuardState, ContextT, ResponseT]):
         state: LoopGuardState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
-        """Async hook resetting per-turn failure counter and private loop-guard state."""
+        """Async hook resetting per-turn failure/iteration counters and private state."""
         return self.before_agent(state, runtime)
 
+    def before_model(
+        self,
+        state: LoopGuardState,
+        runtime: Runtime[ContextT] | None = None,
+    ) -> dict[str, Any] | None:
+        """Enforce exact per-turn model-call limit before invoking the model."""
+        del state, runtime
+        counters = self._get_state()
+        if self._max_iterations is not None and counters.model_calls >= self._max_iterations:
+            raise LoopIterationLimitError(self._max_iterations)
+        counters.model_calls += 1
+        return None
+
+    async def abefore_model(
+        self,
+        state: LoopGuardState,
+        runtime: Runtime[ContextT] | None = None,
+    ) -> dict[str, Any] | None:
+        """Async hook enforcing exact per-turn model-call limit."""
+        return self.before_model(state, runtime)
+
     def _record_success(self) -> None:
-        self._failures = 0
-        self._last_tool = None
+        counters = self._get_state()
+        counters.failures = 0
+        counters.last_tool = None
 
     def _record_failure(
         self,
@@ -140,22 +235,23 @@ class LoopGuardMiddleware(AgentMiddleware[LoopGuardState, ContextT, ResponseT]):
         *,
         cause: BaseException | None = None,
     ) -> ToolMessage | None:
-        if tool_name == self._last_tool:
-            self._failures += 1
+        counters = self._get_state()
+        if tool_name == counters.last_tool:
+            counters.failures += 1
         else:
-            self._last_tool = tool_name
-            self._failures = 1
+            counters.last_tool = tool_name
+            counters.failures = 1
 
-        if self._failures < self._max_consecutive_failures:
+        if counters.failures < self._max_consecutive_failures:
             return None
 
         if self._raise_on_trip:
-            raise LoopCircuitBreakerError(tool_name, self._failures, reason) from cause
+            raise LoopCircuitBreakerError(tool_name, counters.failures, reason) from cause
 
         return ToolMessage(
             content=(
                 f"Circuit breaker tripped: tool '{tool_name}' failed "
-                f"{self._failures} consecutive times. Last error: {reason}. "
+                f"{counters.failures} consecutive times. Last error: {reason}. "
                 "Stop repeating this failing call and try a different approach "
                 "or report the blocker."
             ),
@@ -198,6 +294,8 @@ class LoopGuardMiddleware(AgentMiddleware[LoopGuardState, ContextT, ResponseT]):
         """Track consecutive tool failures and trip the circuit breaker at threshold."""
         try:
             result = handler(request)
+        except GraphBubbleUp:
+            raise
         except Exception as exc:
             tripped = self._handle_exception(request, exc)
             if tripped is not None:
@@ -213,6 +311,8 @@ class LoopGuardMiddleware(AgentMiddleware[LoopGuardState, ContextT, ResponseT]):
         """Async variant tracking consecutive tool failures and tripping at threshold."""
         try:
             result = await handler(request)
+        except GraphBubbleUp:
+            raise
         except Exception as exc:
             tripped = self._handle_exception(request, exc)
             if tripped is not None:

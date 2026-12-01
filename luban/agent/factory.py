@@ -253,6 +253,7 @@ def build_hermes_agent(
         LoopGuardMiddleware(
             max_consecutive_failures=config.loop.max_consecutive_tool_failures,
             raise_on_trip=True,
+            max_iterations=config.loop.max_iterations,
         )
     )
     if approval_policy.approval_mode == "deny_dangerous":

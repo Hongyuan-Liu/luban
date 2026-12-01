@@ -678,3 +678,63 @@ def test_loop_guard_middleware_resets_prefixes_exceptions_and_async() -> None:
         assert aexc.value.failure_count == 2
 
     asyncio.run(_run())
+
+
+def test_loop_guard_graph_interrupt_passthrough_and_execute_exit_codes() -> None:
+    from langgraph.errors import GraphInterrupt
+    from langgraph.types import Interrupt
+
+    from luban.middleware import LoopCircuitBreakerError, LoopGuardMiddleware
+
+    mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=True)
+    req_exec = _make_tool_call_request("execute", {"command": "false"}, call_id="c1")
+
+    # GraphInterrupt (subclass of GraphBubbleUp) must pass through untouched
+    # and must NOT increment the failure counter.
+    def _interrupt(_r: ToolCallRequest) -> ToolMessage:
+        raise GraphInterrupt((Interrupt(value="approve?"),))
+
+    for _ in range(3):
+        with pytest.raises(GraphInterrupt):
+            mw.wrap_tool_call(req_exec, _interrupt)
+
+    async def _run_async_interrupt() -> None:
+        async def _ainterrupt(_r: ToolCallRequest) -> ToolMessage:
+            raise GraphInterrupt((Interrupt(value="approve?"),))
+
+        for _ in range(3):
+            with pytest.raises(GraphInterrupt):
+                await mw.awrap_tool_call(req_exec, _ainterrupt)
+
+    asyncio.run(_run_async_interrupt())
+
+    # DeepAgents execute artifact={"exit_code": 1} must be detected as a failure.
+    mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+    artifact_ok = ToolMessage(
+        content="ok",
+        tool_call_id="c1",
+        artifact={"exit_code": 0},
+    )
+    assert mw.wrap_tool_call(req_exec, lambda _r: artifact_ok) is artifact_ok
+
+    artifact_fail = ToolMessage(
+        content="pytest failed",
+        tool_call_id="c1",
+        artifact={"exit_code": 1},
+    )
+    assert mw.wrap_tool_call(req_exec, lambda _r: artifact_fail) is artifact_fail
+    with pytest.raises(LoopCircuitBreakerError) as exc_info:
+        mw.wrap_tool_call(req_exec, lambda _r: artifact_fail)
+    assert exc_info.value.tool_name == "execute"
+    assert exc_info.value.failure_count == 2
+
+    # "[Command failed with exit code N]" text pattern must also be detected.
+    mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+    bracket_fail = ToolMessage(
+        content="stderr output\n[Command failed with exit code 2]",
+        tool_call_id="c1",
+    )
+    assert mw.wrap_tool_call(req_exec, lambda _r: bracket_fail) is bracket_fail
+    with pytest.raises(LoopCircuitBreakerError) as exc_info2:
+        mw.wrap_tool_call(req_exec, lambda _r: bracket_fail)
+    assert exc_info2.value.failure_count == 2

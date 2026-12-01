@@ -469,3 +469,52 @@ def test_web_chat_sse_done_telemetry(tmp_path: Path) -> None:
                 archive.close()
 
     asyncio.run(_run())
+
+
+def test_web_chat_review_sse_emits_single_done_event(tmp_path: Path) -> None:
+    """Verify `/review` over SSE emits exactly ONE `done` event."""
+
+    async def _run() -> None:
+        paths = resolve_paths(base_dir=tmp_path / "home")
+        paths.ensure_dirs()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        fake_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Review summary: LGTM.")])
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            archive = SessionArchive(paths.archive_db)
+            runtime = AgentSessionRuntime(
+                HermesConfig(),
+                paths,
+                ws,
+                checkpointer,
+                model_override=fake_llm,
+                session_archive=archive,
+                source="web",
+                approval_mode_override="deny_dangerous",
+            )
+            try:
+                app = create_web_app(runtime, archive)
+                client = TestClient(app)
+                res = client.post(
+                    "/v1/chat",
+                    json={
+                        "chat_id": "web-review-sse",
+                        "text": "/review check diff",
+                        "stream": True,
+                    },
+                )
+                assert res.status_code == 200
+                done_frames: list[dict[str, object]] = []
+                for frame in res.text.strip().split("\n\n"):
+                    lines = frame.splitlines()
+                    ev_line = next((line for line in lines if line.startswith("event:")), "")
+                    data_line = next((line for line in lines if line.startswith("data:")), "")
+                    if ev_line.removeprefix("event:").strip() == "done" and data_line:
+                        done_frames.append(json.loads(data_line.removeprefix("data:").strip()))
+                assert len(done_frames) == 1
+                assert "Review summary: LGTM." in str(done_frames[0].get("text", ""))
+            finally:
+                runtime.close()
+                archive.close()
+
+    asyncio.run(_run())

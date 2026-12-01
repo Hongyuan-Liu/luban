@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Literal
@@ -47,7 +48,7 @@ def create_git_inspect_tool(workspace_dir: Path) -> BaseTool:
             allowed = ", ".join(_GIT_COMMANDS)
             return f"Invalid git_inspect action {action!r}. Allowed actions: {allowed}."
 
-        if not root.exists():
+        if not root.is_dir():
             return f"Workspace directory does not exist: {root}"
 
         try:
@@ -56,6 +57,9 @@ def create_git_inspect_tool(workspace_dir: Path) -> BaseTool:
                 cwd=root,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"},
                 timeout=_GIT_SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )

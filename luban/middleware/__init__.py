@@ -15,6 +15,8 @@ from luban.middleware.loop_guard import (
     LoopCircuitBreakerError,
     LoopGuardMiddleware,
     LoopGuardState,
+    LoopIterationLimitError,
+    loop_guard_turn_scope,
 )
 from luban.middleware.memory import (
     HermesMemoryMiddleware,
@@ -38,6 +40,8 @@ __all__ = [
     "LoopCircuitBreakerError",
     "LoopGuardMiddleware",
     "LoopGuardState",
+    "LoopIterationLimitError",
     "SessionArchiveMiddleware",
     "SessionArchiveState",
+    "loop_guard_turn_scope",
 ]

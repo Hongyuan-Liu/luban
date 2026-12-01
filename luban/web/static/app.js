@@ -557,9 +557,18 @@
             if (ev.message) toast(ev.message, 'info');
           } else if (evType === 'done') {
             const finalText = ev.text || ev.reply || '';
-            if (!assistantMsg.text && finalText) {
-              assistantMsg.text = finalText;
-              changed = true;
+            const isGuardStop =
+              ev.stop_reason === 'circuit_breaker' ||
+              ev.stop_reason === 'max_iterations' ||
+              ev.stop_reason === 'timeout';
+            if (finalText) {
+              if (!assistantMsg.text) {
+                assistantMsg.text = finalText;
+                changed = true;
+              } else if (isGuardStop && !assistantMsg.text.includes(finalText)) {
+                assistantMsg.text += `\n\n${finalText}`;
+                changed = true;
+              }
             }
             if (typeof ev.latency_ms === 'number' && ev.latency_ms > 0) {
               assistantMsg.latencyMs = ev.latency_ms;

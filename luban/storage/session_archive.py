@@ -658,6 +658,10 @@ class SessionArchive:
                 (cleaned,),
             ).fetchall()
             if not seg_rows:
+                self._conn.execute(
+                    "DELETE FROM runs WHERE thread_id = ?",
+                    (cleaned,),
+                )
                 return 0
             seg_ids = [str(r["session_id"]) for r in seg_rows]
             placeholders = ",".join("?" for _ in seg_ids)

@@ -1089,3 +1089,107 @@ def test_runtime_max_iterations_and_timeout_stop_reasons(tmp_path: Path) -> None
                 hitl_runtime.close()
 
     asyncio.run(_run())
+
+
+def test_runtime_exact_max_iterations_step1_archive_and_inner_timeout(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    @tool
+    def ping_once(n: int) -> str:
+        """Return a simple pong response."""
+        return f"pong-{n}"
+
+    # 1. max_iterations=1 allows 1 model call cleanly, and stops before model call 2.
+    one_shot_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Single model call completed."),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "p1", "name": "ping_once", "args": {"n": 1}}],
+            ),
+            AIMessage(content="Should not run on iteration 2."),
+        ]
+    )
+
+    # 2. Step-1 timeout must archive BOTH user prompt and assistant escalation in order.
+    class _Step1SlowModel(ScriptedFakeChatModel):
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            await asyncio.sleep(1.5)
+            return await super()._agenerate(*args, **kwargs)
+
+    slow_llm = _Step1SlowModel(responses=[AIMessage(content="never reached")])
+
+    # 3. Inner non-budget TimeoutError must NOT be misclassified as turn-budget timeout.
+    class _InnerTimeoutModel(ScriptedFakeChatModel):
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            raise TimeoutError("upstream provider socket timeout")
+
+    inner_to_llm = _InnerTimeoutModel(responses=[AIMessage(content="never reached")])
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            # --- max_iterations=1 ---
+            rt1 = AgentSessionRuntime(
+                HermesConfig(loop=LoopConfig(max_iterations=1)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=one_shot_llm,
+                extra_tools=[ping_once],
+            )
+            try:
+                ok_res = await rt1.run_turn("t-iter-1-ok", "just answer directly")
+                assert ok_res.stop_reason == "completed"
+                assert ok_res.final_text == "Single model call completed."
+
+                stop_res = await rt1.run_turn("t-iter-1-stop", "call tool then continue")
+                assert stop_res.stop_reason == "max_iterations"
+                assert stop_res.tool_calls == 1
+            finally:
+                rt1.close()
+
+            # --- step-1 timeout archive ordering ---
+            rt2 = AgentSessionRuntime(
+                HermesConfig(loop=LoopConfig(max_turn_seconds=1)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=slow_llm,
+            )
+            try:
+                to_res = await rt2.run_turn("t-step1-to", "my first step-1 prompt")
+                assert to_res.stop_reason == "timeout"
+                transcript = rt2.session_archive.get_thread_transcript("t-step1-to")
+                assert transcript is not None
+                _, archived_msgs = transcript
+                assert len(archived_msgs) == 2
+                assert archived_msgs[0].role == "user"
+                assert archived_msgs[0].content == "my first step-1 prompt"
+                assert archived_msgs[1].role == "assistant"
+                assert "time budget" in archived_msgs[1].content
+            finally:
+                rt2.close()
+
+            # --- non-budget inner TimeoutError ---
+            rt3 = AgentSessionRuntime(
+                HermesConfig(loop=LoopConfig(max_turn_seconds=30)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=inner_to_llm,
+            )
+            try:
+                events: list[RuntimeEvent] = []
+                with pytest.raises(TimeoutError, match="upstream provider socket timeout"):
+                    await rt3.run_turn("t-inner-to", "call upstream", on_event=events.append)
+                assert any(
+                    isinstance(e, TurnError) and "upstream provider socket timeout" in e.error
+                    for e in events
+                )
+                runs = rt3.session_archive.list_runs(thread_id="t-inner-to")
+                assert len(runs) == 1
+                assert runs[0].stop_reason == "error"
+            finally:
+                rt3.close()
+
+    asyncio.run(_run())
