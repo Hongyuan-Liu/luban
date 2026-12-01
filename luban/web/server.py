@@ -458,7 +458,9 @@ async def serve_web_workbench(
     paths.ensure_dirs()
     bind_host = host or config.gateway.host
     bind_port = port if port is not None else config.gateway.port
-    bearer_token = os.environ.get(config.gateway.bearer_token_env) or None
+    bearer_token = (
+        os.environ.get(config.gateway.bearer_token_env) or os.environ.get("LUBAN_WEB_TOKEN") or None
+    )
 
     async with (
         open_checkpointer(paths.checkpoints_db) as checkpointer,

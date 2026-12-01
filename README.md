@@ -39,6 +39,8 @@ luban
 
 # 2. 启动轻量三栏 Web 工作台（默认 http://127.0.0.1:8765）
 luban web
+#    自定义 IP / 端口 / 初始工作区，并开启局域网鉴权（可选）：
+LUBAN_WEB_TOKEN=你的强随机密钥 luban web --host 0.0.0.0 --port 9000 -w /path/to/project
 
 # 3. 续接上次会话 / 恢复指定会话（退出时也会自动打印恢复命令）
 luban -c
