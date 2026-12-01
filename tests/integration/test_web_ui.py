@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,7 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 assert client.get("/v1/memory").status_code == 401
                 assert client.get("/v1/skills").status_code == 401
                 assert client.get("/v1/providers").status_code == 401
+                assert client.get("/v1/threads/web-1/runs").status_code == 401
 
                 headers = {"Authorization": "Bearer web-secret"}
 
@@ -314,6 +316,14 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                     "nebular-beacon-42" in m["content"] for m in thread_detail.json()["messages"]
                 )
 
+                runs_res = client.get("/v1/threads/web-1/runs", headers=headers)
+                assert runs_res.status_code == 200
+                runs_list = runs_res.json()["runs"]
+                assert len(runs_list) >= 1
+                assert runs_list[0]["run_id"]
+                assert isinstance(runs_list[0]["latency_ms"], int)
+                assert runs_list[0]["stop_reason"] == "completed"
+
                 del_res = client.delete("/v1/threads/web-1", headers=headers)
                 assert del_res.status_code == 200
                 assert del_res.json()["deleted"] >= 1
@@ -323,6 +333,7 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 cfg_get = client.get("/v1/config", headers=headers)
                 assert cfg_get.status_code == 200
                 assert cfg_get.json()["memory"]["learning_nudge_enabled"] is True
+                assert cfg_get.json()["loop"]["max_iterations"] == 30
 
                 cfg_put = client.put(
                     "/v1/config",
@@ -335,6 +346,11 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                         },
                         "toolsets": {"subagents_enabled": False},
                         "security": {"approval_mode": "auto_allow"},
+                        "loop": {
+                            "max_iterations": 12,
+                            "max_turn_seconds": 120,
+                            "max_consecutive_tool_failures": 2,
+                        },
                         "shell_timeout": 90,
                     },
                 )
@@ -345,11 +361,22 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 assert cfg_body["memory"]["learning_nudge_min_tool_calls"] == 0
                 assert cfg_body["toolsets"]["subagents_enabled"] is False
                 assert cfg_body["security"]["approval_mode"] == "auto_allow"
+                assert cfg_body["loop"] == {
+                    "max_iterations": 12,
+                    "max_turn_seconds": 120,
+                    "max_consecutive_tool_failures": 2,
+                }
                 assert cfg_body["shell_timeout"] == 90
                 assert runtime.config.memory.learning_nudge_enabled is False
+                assert runtime.config.loop.max_iterations == 12
+                assert runtime.config.loop.max_turn_seconds == 120
+                assert runtime.config.loop.max_consecutive_tool_failures == 2
                 assert runtime.bundle.approval_policy.approval_mode == "auto_allow"
                 saved_yaml = paths.config_file.read_text(encoding="utf-8")
                 assert "learning_nudge_enabled: false" in saved_yaml
+                assert "max_iterations: 12" in saved_yaml
+                assert "max_turn_seconds: 120" in saved_yaml
+                assert "max_consecutive_tool_failures: 2" in saved_yaml
                 assert "shell_timeout: 90" in saved_yaml
 
                 # 11. MCP Servers CRUD + validation + persistence
@@ -387,6 +414,56 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 assert "docs" not in runtime.config.mcp_servers
                 assert client.delete("/v1/mcp/docs", headers=headers).status_code == 404
                 assert client.delete("/v1/threads/web-1", headers=headers).status_code == 404
+            finally:
+                runtime.close()
+                archive.close()
+
+    asyncio.run(_run())
+
+
+def test_web_chat_sse_done_telemetry(tmp_path: Path) -> None:
+    """Verify SSE done event includes run telemetry fields."""
+
+    async def _run() -> None:
+        paths = resolve_paths(base_dir=tmp_path / "home")
+        paths.ensure_dirs()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        fake_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Hello telemetry")])
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            archive = SessionArchive(paths.archive_db)
+            runtime = AgentSessionRuntime(
+                HermesConfig(),
+                paths,
+                ws,
+                checkpointer,
+                model_override=fake_llm,
+                session_archive=archive,
+                source="web",
+                approval_mode_override="deny_dangerous",
+            )
+            try:
+                app = create_web_app(runtime, archive)
+                client = TestClient(app)
+                res = client.post(
+                    "/v1/chat",
+                    json={"chat_id": "web-sse", "text": "Hello", "stream": True},
+                )
+                assert res.status_code == 200
+                done_payload: dict[str, object] | None = None
+                for frame in res.text.strip().split("\n\n"):
+                    lines = frame.splitlines()
+                    ev_line = next((line for line in lines if line.startswith("event:")), "")
+                    data_line = next((line for line in lines if line.startswith("data:")), "")
+                    if ev_line.removeprefix("event:").strip() == "done" and data_line:
+                        done_payload = json.loads(data_line.removeprefix("data:").strip())
+                assert done_payload is not None
+                assert done_payload["thread_id"] == "web-sse"
+                assert done_payload["text"] == "Hello telemetry"
+                assert done_payload["run_id"]
+                assert isinstance(done_payload["latency_ms"], int)
+                assert done_payload["stop_reason"] == "completed"
+                assert done_payload["tool_calls"] == 0
             finally:
                 runtime.close()
                 archive.close()

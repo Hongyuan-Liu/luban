@@ -161,6 +161,20 @@
     }
   }
 
+  const STOP_REASON_LABELS = {
+    circuit_breaker: '已熔断',
+    max_iterations: '步数上限',
+    timeout: '已超时',
+    cancelled: '已停止',
+  };
+
+  function fmtLatency(ms) {
+    const val = Number(ms || 0);
+    if (val <= 0) return '';
+    if (val < 1000) return `${Math.round(val)}ms`;
+    return `${(val / 1000).toFixed(1)}s`;
+  }
+
   function tsToMs(ts) {
     if (!ts) return 0;
     if (typeof ts === 'number') return ts;
@@ -319,6 +333,17 @@
     const timeSpan = document.createElement('span');
     timeSpan.textContent = fmtTime(msg.ts);
     footer.appendChild(timeSpan);
+    if (msg.latencyMs > 0) {
+      const latSpan = document.createElement('span');
+      latSpan.textContent = fmtLatency(msg.latencyMs);
+      footer.appendChild(latSpan);
+    }
+    const stopLabel = STOP_REASON_LABELS[msg.stopReason];
+    if (stopLabel) {
+      const stopSpan = document.createElement('span');
+      stopSpan.textContent = stopLabel;
+      footer.appendChild(stopSpan);
+    }
     if (msg.text) {
       const copyBtn = document.createElement('button');
       copyBtn.className = 'msg-copy-link';
@@ -536,6 +561,15 @@
               assistantMsg.text = finalText;
               changed = true;
             }
+            if (typeof ev.latency_ms === 'number' && ev.latency_ms > 0) {
+              assistantMsg.latencyMs = ev.latency_ms;
+            }
+            if (ev.stop_reason) {
+              assistantMsg.stopReason = ev.stop_reason;
+            }
+            if (typeof ev.tool_calls === 'number') {
+              assistantMsg.toolCalls = ev.tool_calls;
+            }
           } else if (evType === 'error') {
             const errMsg = ev.error || '未知错误';
             if (!assistantMsg.text.includes(errMsg)) {
@@ -556,6 +590,7 @@
       assistantMsg.streaming = false;
       if (err.name === 'AbortError') {
         assistantMsg.text = assistantMsg.text || '（已停止生成）';
+        if (!assistantMsg.stopReason) assistantMsg.stopReason = 'cancelled';
       } else {
         assistantMsg.text = `> ⚠️ 请求失败：${err.message}`;
         toast(`发送失败：${err.message}`, 'err');

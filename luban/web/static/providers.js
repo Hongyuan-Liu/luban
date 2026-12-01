@@ -689,6 +689,7 @@
     const ctx = cfg.context || {};
     const ts = cfg.toolsets || {};
     const sk = cfg.skills || {};
+    const loop = cfg.loop || {};
     const mode = sec.approval_mode === 'auto_allow' ? 'auto_allow' : 'deny_dangerous';
 
     container.innerHTML = `
@@ -757,6 +758,33 @@
             <input type="number" class="input" data-cfg="context.max_file_chars" min="1000" max="200000" step="1000" value="${Number(ctx.max_file_chars ?? 20000)}" />
           </div>
         </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">单轮最大步数</span>
+            <span class="setting-desc">单轮对话最多执行的模型与工具推理步数（默认 30）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="loop.max_iterations" min="1" max="200" step="1" value="${Number(loop.max_iterations ?? 30)}" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">单轮超时（秒）</span>
+            <span class="setting-desc">单轮对话最长运行时间预算，不含人工审批等待（默认 300）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="loop.max_turn_seconds" min="10" max="3600" step="10" value="${Number(loop.max_turn_seconds ?? 300)}" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">连续失败熔断次数</span>
+            <span class="setting-desc">工具连续调用失败达到该次数后自动熔断并停止本轮（默认 3）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="loop.max_consecutive_tool_failures" min="1" max="20" step="1" value="${Number(loop.max_consecutive_tool_failures ?? 3)}" />
+          </div>
+        </div>
       </div>
       <div class="form-row" style="margin-top:4px;">
         <button type="button" class="btn btn-primary" data-act="save-runtime-cfg">保存</button>
@@ -778,6 +806,13 @@
         context: {
           auto_compact_threshold: Number(container.querySelector('[data-cfg="context.auto_compact_threshold"]').value),
           max_file_chars: Number(container.querySelector('[data-cfg="context.max_file_chars"]').value),
+        },
+        loop: {
+          max_iterations: Number(container.querySelector('[data-cfg="loop.max_iterations"]').value),
+          max_turn_seconds: Number(container.querySelector('[data-cfg="loop.max_turn_seconds"]').value),
+          max_consecutive_tool_failures: Number(
+            container.querySelector('[data-cfg="loop.max_consecutive_tool_failures"]').value
+          ),
         },
       };
       try {

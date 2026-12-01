@@ -104,6 +104,14 @@ class ToolsetsSettingsUpdate(BaseModel):
     subagents_enabled: bool | None = None
 
 
+class LoopSettingsUpdate(BaseModel):
+    """Partial update for `loop` config section."""
+
+    max_iterations: int | None = Field(default=None, ge=1, le=200)
+    max_turn_seconds: int | None = Field(default=None, ge=10, le=3600)
+    max_consecutive_tool_failures: int | None = Field(default=None, ge=1, le=20)
+
+
 class ConfigUpdateRequest(BaseModel):
     """Payload for `PUT /v1/config` (non-secret behavioral settings)."""
 
@@ -112,6 +120,7 @@ class ConfigUpdateRequest(BaseModel):
     skills: SkillsSettingsUpdate | None = None
     security: SecuritySettingsUpdate | None = None
     toolsets: ToolsetsSettingsUpdate | None = None
+    loop: LoopSettingsUpdate | None = None
     shell_timeout: int | None = Field(default=None, ge=5, le=1800)
 
 
@@ -338,6 +347,7 @@ def _config_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
             "enabled": list(cfg.toolsets.enabled),
             "subagents_enabled": cfg.toolsets.subagents_enabled,
         },
+        "loop": cfg.loop.model_dump(mode="json"),
         "shell_timeout": cfg.shell_timeout,
         "config_path": str(runtime.paths.config_file),
     }
@@ -473,6 +483,10 @@ def mount_web_ui(
             ts_patch = req.toolsets.model_dump(exclude_none=True)
             if ts_patch:
                 updates["toolsets"] = cfg.toolsets.model_copy(update=ts_patch)
+        if req.loop is not None:
+            loop_patch = req.loop.model_dump(exclude_none=True)
+            if loop_patch:
+                updates["loop"] = cfg.loop.model_copy(update=loop_patch)
         if req.shell_timeout is not None:
             updates["shell_timeout"] = req.shell_timeout
 

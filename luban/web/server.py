@@ -205,7 +205,14 @@ def _serialize_event(event: RuntimeEvent) -> tuple[str, dict[str, Any]]:
     if isinstance(event, StatusNotice):
         return "status", {"message": event.message}
     if isinstance(event, TurnCompleted):
-        return "done", {"thread_id": event.thread_id, "text": event.final_text}
+        return "done", {
+            "thread_id": event.thread_id,
+            "text": event.final_text,
+            "run_id": event.run_id,
+            "latency_ms": event.latency_ms,
+            "stop_reason": event.stop_reason,
+            "tool_calls": event.tool_calls,
+        }
     if isinstance(event, TurnError):
         return "error", {"error": event.error}
     return "status", {"message": str(event)}
@@ -388,6 +395,34 @@ def create_web_app(
                 detail=f"Thread '{thread_id}' not found.",
             )
         return {"thread_id": thread_id, "deleted": deleted}
+
+    @app.get("/v1/threads/{thread_id}/runs", dependencies=[Depends(_verify_auth)])
+    async def list_thread_runs(
+        thread_id: str,
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        runs = archive.list_runs(thread_id=thread_id, limit=limit)
+        return {
+            "runs": [
+                {
+                    "run_id": r.run_id,
+                    "thread_id": r.thread_id,
+                    "session_id": r.session_id,
+                    "source": r.source,
+                    "model": r.model,
+                    "started_at": r.started_at,
+                    "ended_at": r.ended_at,
+                    "latency_ms": r.latency_ms,
+                    "stop_reason": r.stop_reason,
+                    "input_tokens": r.input_tokens,
+                    "output_tokens": r.output_tokens,
+                    "cache_read_tokens": r.cache_read_tokens,
+                    "tool_calls": r.tool_calls,
+                    "error_message": r.error_message,
+                }
+                for r in runs
+            ]
+        }
 
     mount_web_ui(app, runtime, archive, verify_auth=_verify_auth)
     return app
