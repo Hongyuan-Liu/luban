@@ -17,14 +17,14 @@ from luban.config.logging import (
 from luban.config.paths import (
     DEFAULT_HOME_DIR,
     ENV_HOME_VAR,
-    HermesPaths,
+    LubanPaths,
     resolve_paths,
 )
 from luban.config.schema import (
     ContextConfig,
     GatewayConfig,
-    HermesConfig,
     LoopConfig,
+    LubanConfig,
     MCPServerConfig,
     MemoryConfig,
     ModelConfig,
@@ -38,9 +38,9 @@ __all__ = [
     "ENV_HOME_VAR",
     "ContextConfig",
     "GatewayConfig",
-    "HermesConfig",
-    "HermesPaths",
     "LoopConfig",
+    "LubanConfig",
+    "LubanPaths",
     "MCPServerConfig",
     "MemoryConfig",
     "ModelConfig",

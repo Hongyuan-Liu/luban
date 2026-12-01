@@ -26,17 +26,17 @@ from luban.memory import (
 )
 
 
-class HermesMemoryState(AgentState):
-    """State schema for `HermesMemoryMiddleware`."""
+class LubanMemoryState(AgentState):
+    """State schema for `LubanMemoryMiddleware`."""
 
     frozen_memory_block: NotRequired[Annotated[str, PrivateStateAttr]]
 
 
-class HermesMemoryMiddleware(AgentMiddleware[HermesMemoryState, ContextT, ResponseT]):
+class LubanMemoryMiddleware(AgentMiddleware[LubanMemoryState, ContextT, ResponseT]):
     """Load and freeze `MEMORY.md` / `USER.md` on the first turn of each session."""
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
-    state_schema = HermesMemoryState
+    state_schema = LubanMemoryState
 
     def __init__(
         self,
@@ -65,7 +65,7 @@ class HermesMemoryMiddleware(AgentMiddleware[HermesMemoryState, ContextT, Respon
 
     def before_agent(
         self,
-        state: HermesMemoryState,
+        state: LubanMemoryState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
         """Reset turn failure cap and freeze curated memory on turn 1 of a thread."""
@@ -84,7 +84,7 @@ class HermesMemoryMiddleware(AgentMiddleware[HermesMemoryState, ContextT, Respon
 
     async def abefore_agent(
         self,
-        state: HermesMemoryState,
+        state: LubanMemoryState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
         """Async hook resetting turn failure cap and freezing curated memory once per thread."""

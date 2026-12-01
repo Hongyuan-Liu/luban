@@ -1,11 +1,11 @@
 ---
 name: skill-creator
-description: Author, structure, and maintain clean reusable Hermes skills with valid YAML frontmatter and supporting files.
+description: Author, structure, and maintain clean reusable Luban skills with valid YAML frontmatter and supporting files.
 ---
 
 # Skill Creator
 
-Use this skill when turning a recurring multi-step workflow or domain procedure into a reusable Hermes skill under `$HERMES_HOME/skills/<name>/`.
+Use this skill when turning a recurring multi-step workflow or domain procedure into a reusable Luban skill under `$LUBAN_HOME/skills/<name>/`.
 
 ## Authoring Rules
 

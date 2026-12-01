@@ -1,4 +1,4 @@
-"""Unit tests for the `dhermes` Click CLI, REPL, HITL prompts, and subcommands."""
+"""Unit tests for the `luban` Click CLI, REPL, HITL prompts, and subcommands."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from langchain_core.tools import BaseTool, tool
 from luban.cli.app import cli, main
 from luban.cli.repl import run_repl
 from luban.config import (
-    HermesConfig,
+    LubanConfig,
     MCPServerConfig,
     SecurityConfig,
     load_config,
@@ -173,7 +173,7 @@ def test_cli_repl_slash_command_and_hitl_approval_prompt(tmp_path: Path) -> None
     outputs: list[str] = []
     asyncio.run(
         run_repl(
-            config=HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+            config=LubanConfig(security=SecurityConfig(approval_mode="prompt")),
             paths=paths,
             workspace_dir=ws,
             model_override=fake_llm,
@@ -228,7 +228,7 @@ def test_cli_repl_keyboard_interrupt_cancels_turn_and_eof_exits(tmp_path: Path) 
     outputs: list[str] = []
     asyncio.run(
         run_repl(
-            config=HermesConfig(),
+            config=LubanConfig(),
             paths=paths,
             workspace_dir=ws,
             model_override=SlowSigintLLM(),
@@ -283,7 +283,7 @@ def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
     called: dict[str, Any] = {}
 
     async def fake_run_repl(
-        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+        config: LubanConfig, paths: Any, workspace_dir: Path, **kwargs: Any
     ) -> str:
         called["config"] = config
         called["paths"] = paths
@@ -300,7 +300,7 @@ def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
     web_called: dict[str, Any] = {}
 
     async def fake_serve_web(
-        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+        config: LubanConfig, paths: Any, workspace_dir: Path, **kwargs: Any
     ) -> None:
         del config, paths, workspace_dir
         web_called.update(kwargs)
@@ -346,7 +346,7 @@ def test_cli_repl_invalid_model_slash_command_does_not_crash(
     outputs: list[str] = []
     asyncio.run(
         run_repl(
-            config=HermesConfig(),
+            config=LubanConfig(),
             paths=paths,
             workspace_dir=ws,
             model_override=ScriptedFakeChatModel(responses=[AIMessage(content="ok")]),
@@ -392,7 +392,7 @@ def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr("luban.cli.repl.MCPLoader", _FakeMCPLoader)
 
     # 1. When "mcp" is NOT enabled, MCPLoader must not be called.
-    disabled_cfg = HermesConfig(
+    disabled_cfg = LubanConfig(
         mcp_servers={"demo": MCPServerConfig(transport="stdio", command="echo")}
     )
     save_config(paths, disabled_cfg)
@@ -411,7 +411,7 @@ def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert "mcp_ping" not in oneshot_llm_disabled.bound_tool_names
 
     # 2. When "mcp" IS enabled, oneshot and REPL load MCP tools.
-    enabled_cfg = HermesConfig(
+    enabled_cfg = LubanConfig(
         mcp_servers={"demo": MCPServerConfig(transport="stdio", command="echo")}
     )
     enabled_cfg.toolsets.enabled = [*enabled_cfg.toolsets.enabled, "mcp"]
@@ -513,7 +513,7 @@ def test_cli_continue_and_resume_flags_resolve_thread(
     captured_threads: list[str | None] = []
 
     async def fake_run_repl(
-        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+        config: LubanConfig, paths: Any, workspace_dir: Path, **kwargs: Any
     ) -> str:
         del config, paths, workspace_dir
         captured_threads.append(kwargs.get("thread_id"))

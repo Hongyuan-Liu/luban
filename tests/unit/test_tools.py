@@ -14,7 +14,7 @@ import pytest
 from langchain_core.tools import BaseTool, tool
 from pydantic import ValidationError
 
-from luban.config import HermesConfig, MCPServerConfig
+from luban.config import LubanConfig, MCPServerConfig
 from luban.memory import CuratedMemoryStore
 from luban.skills import SkillManager
 from luban.storage import SessionArchive
@@ -32,7 +32,7 @@ from luban.tools import (
 
 def _make_tool_context(
     tmp_path: Path,
-    cfg: HermesConfig,
+    cfg: LubanConfig,
     *,
     current_thread_id: str | None = None,
 ) -> ToolContext:
@@ -56,9 +56,9 @@ def _make_tool_context(
 
 
 def test_toolset_registry_and_check_fn(tmp_path: Path) -> None:
-    cfg = HermesConfig()
+    cfg = LubanConfig()
     ctx = _make_tool_context(tmp_path, cfg)
-    disabled_cfg = HermesConfig()
+    disabled_cfg = LubanConfig()
     disabled_cfg.memory.enabled = False
     disabled_ctx = _make_tool_context(tmp_path, disabled_cfg)
     try:
@@ -94,7 +94,7 @@ def test_toolset_registry_and_check_fn(tmp_path: Path) -> None:
 
 
 def test_memory_skill_and_search_tools_invoke_cleanly(tmp_path: Path) -> None:
-    ctx = _make_tool_context(tmp_path, HermesConfig(), current_thread_id="thread-current")
+    ctx = _make_tool_context(tmp_path, LubanConfig(), current_thread_id="thread-current")
     try:
         mem_tool = create_memory_tool(ctx.memory_store)
         out = json.loads(
@@ -398,7 +398,7 @@ def test_reviewer_subagent_readonly_and_subagent_loop_guard(tmp_path: Path) -> N
     from luban.security import ApprovalPolicy
     from tests.conftest import ScriptedFakeChatModel
 
-    cfg = HermesConfig()
+    cfg = LubanConfig()
     ctx = _make_tool_context(tmp_path, cfg)
     fake_llm = ScriptedFakeChatModel(responses=[])
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)

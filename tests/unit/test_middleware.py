@@ -1,4 +1,4 @@
-"""Unit tests for the custom DeepAgents Hermes middleware stack."""
+"""Unit tests for the custom DeepAgents Luban middleware stack."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ from luban.config import SecurityConfig, resolve_paths
 from luban.memory import CuratedMemoryStore
 from luban.middleware import (
     CommandDenyMiddleware,
-    HermesContextMiddleware,
-    HermesMemoryMiddleware,
-    HermesSkillsMiddleware,
+    LubanContextMiddleware,
+    LubanMemoryMiddleware,
+    LubanSkillsMiddleware,
     SessionArchiveMiddleware,
 )
 from luban.security import ApprovalPolicy
@@ -81,7 +81,7 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
     paths = resolve_paths(base_dir=tmp_path / "home")
     paths.ensure_dirs()
     paths.soul_file.write_text("Be concise.", encoding="utf-8")
-    mw = HermesContextMiddleware(paths=paths, workspace_dir=sub)
+    mw = LubanContextMiddleware(paths=paths, workspace_dir=sub)
     state_update = mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
     assert state_update is not None
     frozen = state_update["frozen_context"]
@@ -122,7 +122,7 @@ def test_context_middleware_no_git_stops_at_cwd_and_truncates(tmp_path: Path) ->
 
     paths = resolve_paths(base_dir=tmp_path / "home")
     paths.ensure_dirs()
-    mw = HermesContextMiddleware(
+    mw = LubanContextMiddleware(
         paths=paths,
         workspace_dir=ws,
         max_file_chars=180,
@@ -153,7 +153,7 @@ def test_memory_middleware_freezes_snapshot_and_updates_on_new_session(tmp_path:
     store = CuratedMemoryStore(tmp_path, memory_char_limit=200, user_char_limit=100)
     store.load_from_disk()
     store.add("memory", "Repo uses ruff")
-    mw = HermesMemoryMiddleware(store)
+    mw = LubanMemoryMiddleware(store)
 
     async def _run() -> None:
         upd1 = mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
@@ -198,11 +198,11 @@ def test_memory_middleware_freezes_snapshot_and_updates_on_new_session(tmp_path:
     asyncio.run(_run())
 
 
-def test_hermes_skills_middleware_pins_newly_created_skill_without_mutating_metadata(
+def test_luban_skills_middleware_pins_newly_created_skill_without_mutating_metadata(
     tmp_path: Path,
 ) -> None:
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
-    mw = HermesSkillsMiddleware(backend=backend, sources=["/"])
+    mw = LubanSkillsMiddleware(backend=backend, sources=["/"])
     assert mw.name == "SkillsMiddleware"
 
     async def _run() -> None:
@@ -247,7 +247,7 @@ def test_hermes_skills_middleware_pins_newly_created_skill_without_mutating_meta
     asyncio.run(_run())
 
 
-def test_hermes_skills_middleware_source_priority_for_pinned_skill(tmp_path: Path) -> None:
+def test_luban_skills_middleware_source_priority_for_pinned_skill(tmp_path: Path) -> None:
     builtin = tmp_path / "builtin"
     user = tmp_path / "user"
     (builtin / "demo").mkdir(parents=True)
@@ -260,7 +260,7 @@ def test_hermes_skills_middleware_source_priority_for_pinned_skill(tmp_path: Pat
     )
 
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
-    mw = HermesSkillsMiddleware(
+    mw = LubanSkillsMiddleware(
         backend=backend, sources=["/builtin/", "/user/"], disabled_skills=["blocked"]
     )
     (user / "blocked").mkdir(parents=True)
@@ -427,10 +427,10 @@ def test_middleware_stack_private_state_and_create_agent_integration(tmp_path: P
     backend = FilesystemBackend(root_dir=paths.skills_dir, virtual_mode=True)
 
     middlewares = [
-        HermesContextMiddleware(paths=paths, workspace_dir=ws),
-        HermesMemoryMiddleware(store),
+        LubanContextMiddleware(paths=paths, workspace_dir=ws),
+        LubanMemoryMiddleware(store),
         SessionArchiveMiddleware(archive, source="cli", model_name="fake"),
-        HermesSkillsMiddleware(backend=backend, sources=["/"]),
+        LubanSkillsMiddleware(backend=backend, sources=["/"]),
         CommandDenyMiddleware(ApprovalPolicy(SecurityConfig(approval_mode="deny_dangerous"))),
     ]
 
@@ -575,22 +575,22 @@ def test_learning_nudge_middleware_counts_injects_transient_and_resets() -> None
 
 
 def test_learning_nudge_config_toggle_defaults() -> None:
-    from luban.config import HermesConfig
+    from luban.config import LubanConfig
 
-    cfg_default = HermesConfig()
+    cfg_default = LubanConfig()
     assert cfg_default.memory.learning_nudge_enabled is True
     assert cfg_default.memory.learning_nudge_interval_turns == 3
     assert cfg_default.memory.learning_nudge_min_tool_calls == 5
 
-    cfg_off = HermesConfig(memory={"learning_nudge_enabled": False})  # type: ignore[arg-type]
+    cfg_off = LubanConfig(memory={"learning_nudge_enabled": False})  # type: ignore[arg-type]
     assert cfg_off.memory.learning_nudge_enabled is False
 
 
 def test_loop_guard_config_defaults_and_circuit_breaker() -> None:
-    from luban.config import HermesConfig, LoopConfig
+    from luban.config import LoopConfig, LubanConfig
     from luban.middleware import LoopCircuitBreakerError, LoopGuardMiddleware
 
-    cfg = HermesConfig()
+    cfg = LubanConfig()
     assert isinstance(cfg.loop, LoopConfig)
     assert cfg.loop.max_iterations == 30
     assert cfg.loop.max_turn_seconds == 300

@@ -1,4 +1,4 @@
-/* DeepAgents-Hermes Cherry Studio-style Provider & Model Manager + System Tab */
+/* Luban Cherry Studio-style Provider & Model Manager + System Tab */
 (function () {
   'use strict';
   const { $, MD, state, apiFetch, toast, openModal, closeModal, fmtNum, loadStatus, loadProviders, refreshAll, renderInspector } = window.DH;

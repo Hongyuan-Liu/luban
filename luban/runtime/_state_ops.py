@@ -27,7 +27,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, Interrupt, Overwrite
 
 from luban.agent.models import create_chat_model
-from luban.config import HermesConfig
+from luban.config import LubanConfig
 from luban.runtime.events import (
     ApprovalDecision,
     ApprovalHandler,
@@ -345,7 +345,7 @@ async def undo_last_turn_on_graph(
 async def compress_thread_on_graph(
     graph: CompiledStateGraph[Any, Any, Any, Any],
     session_archive: SessionArchive,
-    config: HermesConfig,
+    config: LubanConfig,
     model_override: BaseChatModel | None,
     model_name: str,
     thread_id: str,

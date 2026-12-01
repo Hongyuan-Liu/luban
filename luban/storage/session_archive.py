@@ -65,6 +65,13 @@ class SessionArchive:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA_SQL)
+            cols = {
+                str(r["name"]) for r in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "workspace_dir" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''"
+                )
             self._conn.commit()
 
     def _get_session_locked(self, session_id: str) -> ArchivedSession | None:
@@ -95,6 +102,7 @@ class SessionArchive:
         model: str = "",
         parent_session_id: str | None = None,
         title: str = "",
+        workspace_dir: str = "",
     ) -> ArchivedSession:
         """Create and persist a new archived session segment."""
         now = _utc_now()
@@ -102,11 +110,21 @@ class SessionArchive:
             self._conn.execute(
                 """
                 INSERT INTO sessions (
-                    session_id, thread_id, source, model, parent_session_id, title, started_at
+                    session_id, thread_id, source, model, parent_session_id, title,
+                    workspace_dir, started_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, thread_id, source, model, parent_session_id, title, now),
+                (
+                    session_id,
+                    thread_id,
+                    source,
+                    model,
+                    parent_session_id,
+                    title,
+                    workspace_dir,
+                    now,
+                ),
             )
             session = self._get_session_locked(session_id)
             assert session is not None
@@ -140,11 +158,13 @@ class SessionArchive:
             parent_session_id: str | None = None
             source = "cli"
             title = ""
+            workspace_dir = ""
             resolved_model = model
             if previous is not None:
                 parent_session_id = previous.session_id
                 source = previous.source
                 title = previous.title
+                workspace_dir = previous.workspace_dir
                 resolved_model = model or previous.model
                 self._conn.execute(
                     """
@@ -157,11 +177,21 @@ class SessionArchive:
             self._conn.execute(
                 """
                 INSERT INTO sessions (
-                    session_id, thread_id, source, model, parent_session_id, title, started_at
+                    session_id, thread_id, source, model, parent_session_id, title,
+                    workspace_dir, started_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (new_session_id, thread_id, source, resolved_model, parent_session_id, title, now),
+                (
+                    new_session_id,
+                    thread_id,
+                    source,
+                    resolved_model,
+                    parent_session_id,
+                    title,
+                    workspace_dir,
+                    now,
+                ),
             )
             created = self._get_session_locked(new_session_id)
             assert created is not None
@@ -610,6 +640,7 @@ class SessionArchive:
                         cache_read_tokens=sum(s.cache_read_tokens for s in segs),
                         tool_calls=sum(s.tool_calls for s in segs),
                         message_count=total_msgs,
+                        workspace_dir=next((s.workspace_dir for s in segs if s.workspace_dir), ""),
                     )
                 )
             return result

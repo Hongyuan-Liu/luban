@@ -12,7 +12,7 @@ from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from langchain.agents.middleware import AgentMiddleware, ModelFallbackMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from luban.middleware import CommandDenyMiddleware, HermesSkillsMiddleware, LoopGuardMiddleware
+from luban.middleware import CommandDenyMiddleware, LoopGuardMiddleware, LubanSkillsMiddleware
 from luban.security import ApprovalPolicy
 from luban.tools import ToolContext, build_default_registry
 from luban.tools.git_readonly_tool import create_git_inspect_tool
@@ -76,9 +76,9 @@ def build_general_purpose_subagent(
     fallback_models: Sequence[BaseChatModel] = (),
     max_consecutive_tool_failures: int = 3,
 ) -> SubAgent:
-    """Build explicit `general-purpose` subagent inheriting Hermes security & skill policies."""
+    """Build explicit `general-purpose` subagent inheriting Luban security & skill policies."""
     gp_middleware: list[AgentMiddleware] = [
-        HermesSkillsMiddleware(
+        LubanSkillsMiddleware(
             backend=backend,
             sources=list(skill_sources),
             disabled_skills=list(disabled_skills),

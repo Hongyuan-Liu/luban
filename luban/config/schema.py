@@ -1,4 +1,4 @@
-"""Pydantic v2 configuration schema for DeepAgents-Hermes."""
+"""Pydantic v2 configuration schema for Luban."""
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ class LoopConfig(BaseModel):
     max_consecutive_tool_failures: int = 3
 
 
-class HermesConfig(BaseModel):
+class LubanConfig(BaseModel):
     """Top-level behavioral configuration persisted in `config.yaml`."""
 
     model: ModelConfig = Field(default_factory=ModelConfig)

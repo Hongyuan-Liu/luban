@@ -1,4 +1,4 @@
-/* DeepAgents-Hermes Right Inspector (Memory, Skills, Transcript Modal) */
+/* Luban Right Inspector (Memory, Skills, Transcript Modal) */
 (function () {
   'use strict';
   const { $, MD, state, apiFetch, toast, openModal, closeModal, fmtTime, loadMemory, loadSkills } = window.DH;

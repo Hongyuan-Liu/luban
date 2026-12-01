@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
 from luban.config import (
-    HermesConfig,
+    LubanConfig,
     get_config_value,
     load_config,
     load_env_secrets,
@@ -34,7 +34,7 @@ def test_resolve_paths_default_home(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_config_defaults_roundtrip_and_secret_rejection(tmp_path: Path) -> None:
-    defaults = HermesConfig()
+    defaults = LubanConfig()
     assert defaults.memory.memory_char_limit == 2200
     assert defaults.memory.user_char_limit == 1375
     assert defaults.context.max_file_chars == 20000

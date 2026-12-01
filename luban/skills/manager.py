@@ -102,7 +102,7 @@ def _write_atomic(path: Path, content: str) -> None:
 
 
 class SkillManager:
-    """CRUD and supporting-file manager for `$HERMES_HOME/skills/`."""
+    """CRUD and supporting-file manager for `$LUBAN_HOME/skills/`."""
 
     def __init__(
         self,

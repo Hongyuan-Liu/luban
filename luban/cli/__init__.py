@@ -1,4 +1,4 @@
-"""Interactive CLI (`dhermes`), REPL, and management subcommands."""
+"""Interactive CLI (`luban`), REPL, and management subcommands."""
 
 from __future__ import annotations
 

@@ -116,7 +116,7 @@ def create_web_fetch_tool() -> BaseTool:
                     current_url,
                     timeout=_DEFAULT_TIMEOUT,
                     follow_redirects=False,
-                    headers={"User-Agent": "DeepAgents-Hermes/0.1"},
+                    headers={"User-Agent": "Luban/0.1"},
                 )
             except httpx.HTTPError as exc:
                 return json.dumps(

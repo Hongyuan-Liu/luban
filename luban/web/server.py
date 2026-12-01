@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
-from luban.config import HermesConfig, HermesPaths
+from luban.config import LubanConfig, LubanPaths
 from luban.runtime import (
     AgentSessionRuntime,
     RuntimeEvent,
@@ -49,6 +49,7 @@ class ChatRequest(BaseModel):
     stream: bool = False
     context_paths: list[str] = Field(default_factory=list, max_length=20)
     attached_files: list[AttachedFilePayload] = Field(default_factory=list, max_length=10)
+    workspace_dir: str | None = None
 
 
 class ThreadUpdateRequest(BaseModel):
@@ -229,6 +230,7 @@ def _serialize_thread(session: Any, *, message_count: int | None = None) -> dict
         "started_at": session.started_at,
         "message_count": session.message_count if message_count is None else message_count,
         "archived": session.end_reason == "archived",
+        "workspace_dir": getattr(session, "workspace_dir", "") or "",
     }
 
 
@@ -264,6 +266,16 @@ def create_web_app(
 
     @app.post("/v1/chat", dependencies=[Depends(_verify_auth)])
     async def chat_endpoint(req: ChatRequest) -> Any:
+        if req.workspace_dir and req.workspace_dir.strip():
+            requested_ws = str(Path(req.workspace_dir.strip()).expanduser().resolve())
+            if requested_ws != str(runtime.workspace_dir.resolve()):
+                try:
+                    runtime.set_workspace(requested_ws)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=str(exc),
+                    ) from exc
         prompt_text = _build_chat_prompt(req, runtime.workspace_dir)
         if not req.stream:
             try:
@@ -434,15 +446,15 @@ def create_web_app(
 
 
 async def serve_web_workbench(
-    config: HermesConfig,
-    paths: HermesPaths,
+    config: LubanConfig,
+    paths: LubanPaths,
     workspace_dir: Path,
     *,
     host: str | None = None,
     port: int | None = None,
     model_override: BaseChatModel | None = None,
 ) -> None:
-    """Start the local `dhermes web` Uvicorn server and shut down cleanly on SIGINT/SIGTERM."""
+    """Start the local `luban web` Uvicorn server and shut down cleanly on SIGINT/SIGTERM."""
     paths.ensure_dirs()
     bind_host = host or config.gateway.host
     bind_port = port if port is not None else config.gateway.port

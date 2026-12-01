@@ -127,10 +127,12 @@ class SessionArchiveMiddleware(AgentMiddleware[SessionArchiveState, ContextT, Re
         *,
         source: str = "cli",
         model_name: str = "",
+        workspace_dir: str = "",
     ) -> None:
         self._archive = archive
         self._source = source
         self._model_name = model_name
+        self._workspace_dir = workspace_dir
 
     def _archive_slice(
         self,
@@ -206,6 +208,7 @@ class SessionArchiveMiddleware(AgentMiddleware[SessionArchiveState, ContextT, Re
                     thread_id,
                     source=self._source,
                     model=self._model_name,
+                    workspace_dir=self._workspace_dir,
                 )
 
         prior_count = int(state.get("archived_message_count") or 0)

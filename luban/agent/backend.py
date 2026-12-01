@@ -1,4 +1,4 @@
-"""CompositeBackend assembly and virtual-path permission rules for DeepAgents-Hermes."""
+"""CompositeBackend assembly and virtual-path permission rules for Luban."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from deepagents.backends.local_shell import LocalShellBackend
 from deepagents.backends.protocol import BackendProtocol, GrepMatch, GrepResult
 
 from luban import skills as skills_pkg
-from luban.config import HermesPaths
+from luban.config import LubanPaths
 
 BUILTIN_SKILLS_DIR = Path(skills_pkg.__file__).resolve().parent / "defaults"
 _DEFAULT_MAX_GREP_MATCHES = 200
@@ -174,9 +174,9 @@ class _RegexFilesystemBackend(_RegexGrepMixin, FilesystemBackend):
     """Read-only `FilesystemBackend` with regex-capable `grep` and host-path normalization."""
 
 
-def build_hermes_backend(
+def build_luban_backend(
     workspace_dir: Path,
-    paths: HermesPaths,
+    paths: LubanPaths,
     *,
     shell_timeout: int = 120,
     read_only: bool = False,

@@ -1,4 +1,4 @@
-"""Top-level `dhermes` Click CLI group and `chat` / `run` / `web` commands."""
+"""Top-level `luban` Click CLI group and `chat` / `run` / `web` commands."""
 
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ def chat(
     resume: str | None,
     yolo: bool,
 ) -> None:
-    """Start an interactive Hermes REPL session."""
+    """Start an interactive Luban REPL session."""
     paths = get_cli_context(ctx).paths
     resolved_thread = _resolve_startup_thread_id(
         paths,

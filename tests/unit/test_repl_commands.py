@@ -10,8 +10,8 @@ from prompt_toolkit.document import Document
 
 from luban.cli.input_expander import expand_at_references, list_workspace_paths, run_local_shell
 from luban.cli.repl import run_repl
-from luban.cli.tui import HermesSlashCompleter
-from luban.config import HermesConfig, resolve_paths
+from luban.cli.tui import LubanSlashCompleter
+from luban.config import LubanConfig, resolve_paths
 from tests.conftest import ScriptedFakeChatModel
 
 
@@ -46,7 +46,7 @@ def test_completer_supports_slash_and_at_workspace_paths(tmp_path: Path) -> None
     assert ("pkg/demo.py", False) in paths
     assert all(".git" not in p for p, _ in paths)
 
-    completer = HermesSlashCompleter(
+    completer = LubanSlashCompleter(
         get_skills=lambda: [{"name": "demo-skill", "description": "Demo"}],
         workspace_dir=ws,
     )
@@ -108,7 +108,7 @@ def test_repl_new_slash_commands_at_ref_and_bang_shell(tmp_path: Path) -> None:
     outputs: list[str] = []
     final_thread = asyncio.run(
         run_repl(
-            config=HermesConfig(),
+            config=LubanConfig(),
             paths=paths,
             workspace_dir=ws,
             model_override=fake_llm,
@@ -151,7 +151,7 @@ def test_review_slash_command_enabled_and_disabled(tmp_path: Path) -> None:
     try:
 
         class _StubRuntime:
-            def __init__(self, cfg: HermesConfig) -> None:
+            def __init__(self, cfg: LubanConfig) -> None:
                 self.config = cfg
                 self.session_archive = archive
 
@@ -179,7 +179,7 @@ def test_review_slash_command_enabled_and_disabled(tmp_path: Path) -> None:
             async def retry_last_turn(self, thread_id: str) -> tuple[str, str | None]:
                 return ("", None)
 
-        enabled_cfg = HermesConfig()
+        enabled_cfg = LubanConfig()
         enabled_cfg.toolsets.subagents_enabled = True
         enabled_rt = _StubRuntime(enabled_cfg)
 
@@ -194,7 +194,7 @@ def test_review_slash_command_enabled_and_disabled(tmp_path: Path) -> None:
         assert res_no_focus.forwarded_prompt is not None
         assert "reviewer" in res_no_focus.forwarded_prompt
 
-        disabled_cfg = HermesConfig()
+        disabled_cfg = LubanConfig()
         disabled_cfg.toolsets.subagents_enabled = False
         disabled_rt = _StubRuntime(disabled_cfg)
 

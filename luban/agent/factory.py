@@ -1,4 +1,4 @@
-"""Top-level `build_hermes_agent` factory assembling the DeepAgents stack."""
+"""Top-level `build_luban_agent` factory assembling the DeepAgents stack."""
 
 from __future__ import annotations
 
@@ -20,22 +20,22 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
-from luban.agent.backend import build_hermes_backend, mount_extra_skill_dirs
+from luban.agent.backend import build_luban_backend, mount_extra_skill_dirs
 from luban.agent.models import create_chat_model, unwrap_chat_model
 from luban.agent.subagents import (
     _build_read_only_fs_middleware,
     build_default_subagents,
     build_general_purpose_subagent,
 )
-from luban.config import HermesConfig, HermesPaths
+from luban.config import LubanConfig, LubanPaths
 from luban.memory import CuratedMemoryStore
 from luban.middleware import (
     CommandDenyMiddleware,
-    HermesContextMiddleware,
-    HermesMemoryMiddleware,
-    HermesSkillsMiddleware,
     LearningNudgeMiddleware,
     LoopGuardMiddleware,
+    LubanContextMiddleware,
+    LubanMemoryMiddleware,
+    LubanSkillsMiddleware,
     SessionArchiveMiddleware,
 )
 from luban.security import ApprovalPolicy
@@ -43,7 +43,7 @@ from luban.skills import SkillManager
 from luban.storage import SessionArchive
 from luban.tools import ToolContext, build_default_registry
 
-_HERMES_BASE_SYSTEM_PROMPT = (
+_LUBAN_BASE_SYSTEM_PROMPT = (
     "You are Luban (鲁班), a helpful, accurate, and security-conscious coding and research assistant.\n\n"
     "Tool & Execution Guidelines:\n"
     "- File tools (`ls`, `read_file`, `edit_file`, `write_file`, `glob`, `grep`) use virtual paths "
@@ -63,7 +63,7 @@ class _DisabledSubAgentMiddleware(AgentMiddleware[Any, Any, Any]):
 
 
 @dataclass(slots=True)
-class HermesAgentBundle:
+class LubanAgentBundle:
     """Compiled agent graph paired with its domain services and composite backend."""
 
     graph: CompiledStateGraph[Any, Any, Any, Any]
@@ -74,7 +74,7 @@ class HermesAgentBundle:
     session_archive: SessionArchive
 
 
-def _resolve_model_label(active_model: BaseChatModel, config: HermesConfig, passed: bool) -> str:
+def _resolve_model_label(active_model: BaseChatModel, config: LubanConfig, passed: bool) -> str:
     if not passed:
         return config.model.primary
     return str(
@@ -113,9 +113,9 @@ def _build_summarization_middleware(
     )
 
 
-def build_hermes_agent(
-    config: HermesConfig,
-    paths: HermesPaths,
+def build_luban_agent(
+    config: LubanConfig,
+    paths: LubanPaths,
     *,
     workspace_dir: Path,
     checkpointer: Checkpointer | None = None,
@@ -126,8 +126,8 @@ def build_hermes_agent(
     approval_mode_override: Literal["prompt", "auto_allow", "deny_dangerous"] | None = None,
     read_only_backend: bool = False,
     source: str = "cli",
-) -> HermesAgentBundle:
-    """Assemble a complete Hermes `CompiledStateGraph` via `deepagents.create_deep_agent()`."""
+) -> LubanAgentBundle:
+    """Assemble a complete Luban `CompiledStateGraph` via `deepagents.create_deep_agent()`."""
     paths.ensure_dirs()
 
     memory_store = CuratedMemoryStore(
@@ -148,7 +148,7 @@ def build_hermes_agent(
     )
     approval_policy = ApprovalPolicy(security_cfg, paths=paths)
 
-    backend, permissions = build_hermes_backend(
+    backend, permissions = build_luban_backend(
         workspace_dir,
         paths,
         shell_timeout=config.shell_timeout,
@@ -221,7 +221,7 @@ def build_hermes_agent(
     if not config.toolsets.subagents_enabled:
         middlewares.append(_DisabledSubAgentMiddleware())
     middlewares.append(
-        HermesContextMiddleware(
+        LubanContextMiddleware(
             paths=paths,
             workspace_dir=workspace_dir,
             max_file_chars=config.context.max_file_chars,
@@ -229,7 +229,7 @@ def build_hermes_agent(
     )
     if config.memory.enabled:
         middlewares.append(
-            HermesMemoryMiddleware(
+            LubanMemoryMiddleware(
                 memory_store,
                 memory_char_limit=config.memory.memory_char_limit,
                 user_char_limit=config.memory.user_char_limit,
@@ -247,6 +247,7 @@ def build_hermes_agent(
             archive,
             source=source,
             model_name=model_label,
+            workspace_dir=str(workspace_dir.resolve()),
         )
     )
     middlewares.append(
@@ -263,7 +264,7 @@ def build_hermes_agent(
 
     # Keep `name="SkillsMiddleware"` so create_deep_agent replaces the stock slot in-place.
     middlewares.append(
-        HermesSkillsMiddleware(
+        LubanSkillsMiddleware(
             backend=backend,
             sources=skill_sources,
             disabled_skills=config.skills.disabled,
@@ -273,7 +274,7 @@ def build_hermes_agent(
     graph = create_deep_agent(
         model=active_model,
         tools=tools,
-        system_prompt=_HERMES_BASE_SYSTEM_PROMPT,
+        system_prompt=_LUBAN_BASE_SYSTEM_PROMPT,
         middleware=middlewares,
         subagents=subagents,
         skills=skill_sources,
@@ -284,7 +285,7 @@ def build_hermes_agent(
         name="luban",
     )
 
-    return HermesAgentBundle(
+    return LubanAgentBundle(
         graph=graph,
         backend=backend,
         memory_store=memory_store,

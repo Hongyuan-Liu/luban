@@ -1,4 +1,4 @@
-"""Configuration CLI subcommands (`dhermes config ...`)."""
+"""Configuration CLI subcommands (`luban config ...`)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import yaml
 
 from luban.cli.commands import get_cli_context
 from luban.config import (
-    HermesConfig,
+    LubanConfig,
     get_config_value,
     load_config,
     load_env_secrets,
@@ -73,7 +73,7 @@ def config_init(ctx: click.Context) -> None:
     """Initialize profile directories and `config.yaml` if not already present."""
     paths = get_cli_context(ctx).paths
     paths.ensure_dirs()
-    cfg = load_config(paths) if paths.config_file.exists() else HermesConfig()
+    cfg = load_config(paths) if paths.config_file.exists() else LubanConfig()
     save_config(paths, cfg)
     click.echo(f"Initialized config at {paths.config_file}")
 

@@ -8,7 +8,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool
 
-from luban.config import HermesConfig
+from luban.config import LubanConfig
 from luban.memory import CuratedMemoryStore
 from luban.skills import SkillManager
 from luban.storage import SessionArchive
@@ -36,14 +36,14 @@ class ToolSpec:
     toolset: str
     description: str
     factory: Callable[[ToolContext], BaseTool]
-    check_fn: Callable[[HermesConfig], bool] | None = None
+    check_fn: Callable[[LubanConfig], bool] | None = None
 
 
 @dataclass(slots=True)
 class ToolContext:
     """Dependency bundle passed to tool factories during registry construction."""
 
-    config: HermesConfig
+    config: LubanConfig
     memory_store: CuratedMemoryStore
     skill_manager: SkillManager
     session_archive: SessionArchive
@@ -110,7 +110,7 @@ class ToolsetRegistry:
 
         return tools
 
-    def describe_catalog(self, config: HermesConfig) -> list[dict[str, Any]]:
+    def describe_catalog(self, config: LubanConfig) -> list[dict[str, Any]]:
         """Return structured availability metadata for all registered tools."""
         active_toolsets = self.resolve_toolset_names(config.toolsets.enabled)
         catalog: list[dict[str, Any]] = []
@@ -129,7 +129,7 @@ class ToolsetRegistry:
 
 
 def build_default_registry() -> ToolsetRegistry:
-    """Create a `ToolsetRegistry` pre-populated with all built-in Hermes domain tools."""
+    """Create a `ToolsetRegistry` pre-populated with all built-in Luban domain tools."""
     registry = ToolsetRegistry()
     registry.register(
         ToolSpec(

@@ -48,8 +48,8 @@ flowchart TD
     end
 
     subgraph ConfigLayer["L1 基础层 (luban/config/)"]
-        PATHS["paths.py (HermesPaths / LUBAN_HOME)"]
-        SCHEMA["schema.py (HermesConfig Pydantic v2)"]
+        PATHS["paths.py (LubanPaths / LUBAN_HOME)"]
+        SCHEMA["schema.py (LubanConfig Pydantic v2)"]
         YAML["~/.luban/config.yaml (行为配置)"]
         ENV["~/.luban/.env (0600 密钥文件)"]
         LOG["logging.py (SecretRedactingFormatter)"]
@@ -70,9 +70,9 @@ flowchart TD
 
 ## 3. 核心源码精读
 
-### 3.1 `HermesConfig`：组合式 Pydantic v2 配置模型
+### 3.1 `LubanConfig`：组合式 Pydantic v2 配置模型
 
-[luban/config/schema.py](../../luban/config/schema.py#L83-L103) 将整个 Agent 的行为参数拆成 9 个高内聚子模型（`ModelConfig`、`ContextConfig`、`MemoryConfig`、`SkillsConfig`、`SecurityConfig`、`ToolsetsConfig`、`GatewayConfig`、`MCPServerConfig`、`LoopConfig`），再由顶层 `HermesConfig` 聚合：
+[luban/config/schema.py](../../luban/config/schema.py#L83-L103) 将整个 Agent 的行为参数拆成 9 个高内聚子模型（`ModelConfig`、`ContextConfig`、`MemoryConfig`、`SkillsConfig`、`SecurityConfig`、`ToolsetsConfig`、`GatewayConfig`、`MCPServerConfig`、`LoopConfig`），再由顶层 `LubanConfig` 聚合：
 
 ```python
 # luban/config/schema.py (L83-L103)
@@ -84,7 +84,7 @@ class LoopConfig(BaseModel):
     max_consecutive_tool_failures: int = 3
 
 
-class HermesConfig(BaseModel):
+class LubanConfig(BaseModel):
     """Top-level behavioral configuration persisted in `config.yaml`."""
 
     model: ModelConfig = Field(default_factory=ModelConfig)
@@ -99,9 +99,9 @@ class HermesConfig(BaseModel):
     shell_timeout: int = 120
 ```
 
-所有字段都有安全默认值：即使 `~/.luban/config.yaml` 不存在，`load_config(paths)` 也能零报错返回一套开箱即用的 `HermesConfig()`；同时借助 Pydantic 字段约束（如 `MemoryConfig.learning_nudge_interval_turns: int = Field(default=3, ge=1)`），非法配置会在加载期立刻暴露，而不会拖到运行时炸掉。
+所有字段都有安全默认值：即使 `~/.luban/config.yaml` 不存在，`load_config(paths)` 也能零报错返回一套开箱即用的 `LubanConfig()`；同时借助 Pydantic 字段约束（如 `MemoryConfig.learning_nudge_interval_turns: int = Field(default=3, ge=1)`），非法配置会在加载期立刻暴露，而不会拖到运行时炸掉。
 
-### 3.2 `HermesPaths`：单一路径真相源
+### 3.2 `LubanPaths`：单一路径真相源
 
 [luban/config/paths.py](../../luban/config/paths.py#L14-L51) 用冻结的 `@dataclass(frozen=True, slots=True)` 集中声明所有目录与文件路径（`config_file`、`env_file`、`memory_file`、`user_file`、`skills_dir`、`checkpoints_db`、`archive_db`、`logs_dir` 等），并通过 `resolve_paths(base_dir)` 按 `显式参数 > LUBAN_HOME > ~/.luban` 的优先级解析根目录。这使得离线测试只需传入 pytest 的 `tmp_path` 就能 100% 隔离真实用户目录。
 
@@ -185,4 +185,4 @@ LUBAN_HOME=/tmp/luban-exp .venv/bin/python -c \
 3. **写配置文件必须 `tmp + fsync + os.replace`**：Agent 常常在运行时被 `Ctrl+C` 中断，原子替换能保证配置文件永远不会损坏成空文件。
 4. **共享代码只向下沉，绝不同层互引**：一旦发现两个入口（CLI / Web / Bot）需要同一段逻辑，立刻下沉到 `runtime/` 或 `domain/` 层。
 
-> 下一章：**[03 · Agent 装配、CompositeBackend 与中间件插槽](./03-agent-assembly-and-middleware.md)**，拆解 `build_hermes_agent` 如何组装 DeepAgents 状态图。
+> 下一章：**[03 · Agent 装配、CompositeBackend 与中间件插槽](./03-agent-assembly-and-middleware.md)**，拆解 `build_luban_agent` 如何组装 DeepAgents 状态图。

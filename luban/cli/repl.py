@@ -22,7 +22,7 @@ from luban.cli.input_expander import (
     run_local_shell,
 )
 from luban.cli.tui import TerminalUI
-from luban.config import HermesConfig, HermesPaths, save_config
+from luban.config import LubanConfig, LubanPaths, save_config
 from luban.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
@@ -90,8 +90,8 @@ def _prompt_approval(
 
 
 async def run_repl(
-    config: HermesConfig,
-    paths: HermesPaths,
+    config: LubanConfig,
+    paths: LubanPaths,
     workspace_dir: Path,
     *,
     model_override: BaseChatModel | None = None,
@@ -100,7 +100,7 @@ async def run_repl(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], Any] | None = None,
 ) -> str:
-    """Run the interactive Hermes terminal REPL and return the final active `thread_id`."""
+    """Run the interactive Luban terminal REPL and return the final active `thread_id`."""
     direct_tty = output_fn is None
     use_rich_tui = (
         input_fn is input and output_fn is None and sys.stdin.isatty() and sys.stdout.isatty()

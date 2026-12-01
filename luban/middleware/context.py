@@ -21,17 +21,17 @@ from langchain.agents.middleware.types import (
 )
 from langgraph.runtime import Runtime
 
-from luban.config import HermesPaths
+from luban.config import LubanPaths
 from luban.security import ThreatScanner
 
 logger = logging.getLogger(__name__)
 
-_HERMES_MD_NAMES: tuple[str, ...] = (".hermes.md", "HERMES.md")
+_LUBAN_MD_NAMES: tuple[str, ...] = (".luban.md", "LUBAN.md", ".hermes.md", "HERMES.md")
 _AGENTS_MD_NAMES: tuple[str, ...] = ("AGENTS.md", "agents.md")
 
 
-class HermesContextState(AgentState):
-    """State schema for `HermesContextMiddleware`."""
+class LubanContextState(AgentState):
+    """State schema for `LubanContextMiddleware`."""
 
     frozen_context: NotRequired[Annotated[str, PrivateStateAttr]]
 
@@ -99,15 +99,15 @@ def _scan_context_text(
     return f"[BLOCKED: {label} contained potential prompt injection ({rules}). Content not loaded.]"
 
 
-class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, ResponseT]):
-    """Load `SOUL.md`, `.hermes.md`, and `AGENTS.md` once and freeze for cache."""
+class LubanContextMiddleware(AgentMiddleware[LubanContextState, ContextT, ResponseT]):
+    """Load `SOUL.md`, `.luban.md`, and `AGENTS.md` once and freeze for cache."""
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
-    state_schema = HermesContextState
+    state_schema = LubanContextState
 
     def __init__(
         self,
-        paths: HermesPaths,
+        paths: LubanPaths,
         workspace_dir: Path,
         *,
         max_file_chars: int = 20000,
@@ -168,10 +168,10 @@ class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, Resp
             sections.append(soul_section)
 
         search_dirs = _search_dirs_within_git_boundary(self._workspace_dir)
-        if hermes_section := self._load_nearest_section(
-            search_dirs, _HERMES_MD_NAMES, strip_frontmatter=True
+        if luban_section := self._load_nearest_section(
+            search_dirs, _LUBAN_MD_NAMES, strip_frontmatter=True
         ):
-            sections.append(hermes_section)
+            sections.append(luban_section)
 
         if agents_section := self._load_nearest_section(
             search_dirs, _AGENTS_MD_NAMES, strip_frontmatter=True
@@ -184,7 +184,7 @@ class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, Resp
 
     def before_agent(
         self,
-        state: HermesContextState,
+        state: LubanContextState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
         """Discover and freeze context files once per conversation thread."""
@@ -195,7 +195,7 @@ class HermesContextMiddleware(AgentMiddleware[HermesContextState, ContextT, Resp
 
     async def abefore_agent(
         self,
-        state: HermesContextState,
+        state: LubanContextState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
         """Async hook to discover and freeze context files once per conversation thread."""

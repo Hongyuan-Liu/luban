@@ -40,6 +40,7 @@ from luban.web.providers import (
     fetch_remote_models,
     split_model_spec,
 )
+from luban.web.workspaces import WorkspaceStore, browse_directory
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -213,6 +214,19 @@ class ProviderActivateRequest(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     reasoning_effort: str | None = None
+
+
+class WorkspaceAddRequest(BaseModel):
+    """Payload for `POST /v1/workspaces`."""
+
+    path: str = Field(min_length=1)
+    activate: bool = True
+
+
+class WorkspaceActivateRequest(BaseModel):
+    """Payload for `PUT /v1/workspaces/active`."""
+
+    path: str = Field(min_length=1)
 
 
 def _read_memory_file(path: Path) -> list[str]:
@@ -416,6 +430,9 @@ def mount_web_ui(
 
     def _get_provider_store() -> ProviderStore:
         return ProviderStore(runtime.paths.home / "providers.json")
+
+    def _get_workspace_store() -> WorkspaceStore:
+        return WorkspaceStore(runtime.paths.home / "workspaces.json")
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def web_index() -> HTMLResponse:
@@ -997,6 +1014,73 @@ def mount_web_ui(
             "session": asdict(session),
             "messages": [asdict(m) for m in messages],
         }
+
+    @app.get("/v1/workspaces", dependencies=auth_dep)
+    async def list_workspaces() -> dict[str, Any]:
+        store = _get_workspace_store()
+        active = str(runtime.workspace_dir.resolve())
+        return {
+            "active": active,
+            "workspaces": store.list_workspaces(runtime.workspace_dir),
+        }
+
+    @app.post("/v1/workspaces", dependencies=auth_dep)
+    async def add_workspace(req: WorkspaceAddRequest) -> dict[str, Any]:
+        store = _get_workspace_store()
+        try:
+            entry = store.add_workspace(req.path)
+            if req.activate:
+                runtime.set_workspace(entry["path"])
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        active = str(runtime.workspace_dir.resolve())
+        return {
+            "active": active,
+            "workspace": entry,
+            "workspaces": store.list_workspaces(runtime.workspace_dir),
+        }
+
+    @app.put("/v1/workspaces/active", dependencies=auth_dep)
+    async def activate_workspace(req: WorkspaceActivateRequest) -> dict[str, Any]:
+        store = _get_workspace_store()
+        try:
+            entry = store.add_workspace(req.path)
+            runtime.set_workspace(entry["path"])
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        active = str(runtime.workspace_dir.resolve())
+        return {
+            "active": active,
+            "workspace": entry,
+            "workspaces": store.list_workspaces(runtime.workspace_dir),
+        }
+
+    @app.delete("/v1/workspaces", dependencies=auth_dep)
+    async def remove_workspace(path: str = Query(min_length=1)) -> dict[str, Any]:
+        store = _get_workspace_store()
+        removed = store.remove_workspace(path)
+        active = str(runtime.workspace_dir.resolve())
+        return {
+            "removed": removed,
+            "active": active,
+            "workspaces": store.list_workspaces(runtime.workspace_dir),
+        }
+
+    @app.get("/v1/fs/browse", dependencies=auth_dep)
+    async def fs_browse(path: str | None = Query(default=None)) -> dict[str, Any]:
+        try:
+            return browse_directory(path)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
 
 
 __all__ = ["mount_web_ui"]

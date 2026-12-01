@@ -1,4 +1,4 @@
-"""Claude Code / AGY-style Rich + Prompt Toolkit terminal UI for `dhermes`."""
+"""Claude Code / AGY-style Rich + Prompt Toolkit terminal UI for `luban`."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def _format_args_compact(args: dict[str, Any]) -> str:
     return joined if len(joined) <= 100 else f"{joined[:97]}..."
 
 
-class HermesSlashCompleter(Completer):
+class LubanSlashCompleter(Completer):
     """Live `/` slash-command, skill, and `@file/@dir` workspace completer."""
 
     def __init__(
@@ -175,7 +175,7 @@ class TerminalUI:
 
         self._session: PromptSession[str] = PromptSession(
             history=FileHistory(str(history_file)),
-            completer=HermesSlashCompleter(get_skills, workspace_dir=workspace_dir),
+            completer=LubanSlashCompleter(get_skills, workspace_dir=workspace_dir),
             complete_while_typing=True,
             key_bindings=kb,
             style=_PROMPT_STYLE,
@@ -636,4 +636,4 @@ class TerminalUI:
         return ApprovalDecision(decision="reject", reason="用户拒绝执行。")
 
 
-__all__ = ["HermesSlashCompleter", "TerminalUI"]
+__all__ = ["LubanSlashCompleter", "TerminalUI"]

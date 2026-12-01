@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Too
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
 
-from luban.config import HermesConfig, LoopConfig, SecurityConfig, load_config, resolve_paths
+from luban.config import LoopConfig, LubanConfig, SecurityConfig, load_config, resolve_paths
 from luban.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
@@ -83,7 +83,7 @@ def test_runtime_slash_commands_undo_retry_and_empty_undo(tmp_path: Path) -> Non
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -151,7 +151,7 @@ def test_runtime_manual_compress_updates_summarization_event_and_splits_archive(
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -264,7 +264,7 @@ def test_runtime_hitl_approval_handler_session_allowlist_resume(tmp_path: Path) 
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -322,7 +322,7 @@ def test_runtime_skill_slash_command_pins_and_runs(tmp_path: Path) -> None:
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -401,7 +401,7 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
         try:
             async with open_checkpointer(paths.checkpoints_db) as checkpointer:
                 runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -439,10 +439,10 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
                 switched_turn = await runtime.run_turn(new_res.new_thread_id, "ping switched")
                 assert switched_turn.final_text == "Switched model reply."
 
-                # Pre-flight ruling: read_only_backend=True forwarded to build_hermes_agent
+                # Pre-flight ruling: read_only_backend=True forwarded to build_luban_agent
                 ro_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Read-only ok.")])
                 ro_runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -465,7 +465,7 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
 
                 slow_llm = _SlowModel()
                 cancel_runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -488,7 +488,7 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
                         raise RuntimeError("boom")
 
                 err_runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -574,7 +574,7 @@ def test_runtime_hitl_batched_mixed_approve_session_and_reject(tmp_path: Path) -
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -658,7 +658,7 @@ def test_runtime_undo_recovers_from_hitl_interrupt_and_clears_next_tasks(
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -730,7 +730,7 @@ def test_runtime_undo_skips_arbitrary_lc_source_and_compress_guards_interrupt_an
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -800,7 +800,7 @@ def test_runtime_slash_resume_lists_and_switches_thread(tmp_path: Path) -> None:
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -888,7 +888,7 @@ def test_runtime_circuit_breaker_repairs_state_and_records_run(tmp_path: Path) -
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(loop=LoopConfig(max_consecutive_tool_failures=2)),
+                LubanConfig(loop=LoopConfig(max_consecutive_tool_failures=2)),
                 paths,
                 ws,
                 checkpointer,
@@ -1014,7 +1014,7 @@ def test_runtime_max_iterations_and_timeout_stop_reasons(tmp_path: Path) -> None
             # --- max_iterations ---
             iter_events: list[RuntimeEvent] = []
             iter_runtime = AgentSessionRuntime(
-                HermesConfig(loop=LoopConfig(max_iterations=6, max_consecutive_tool_failures=10)),
+                LubanConfig(loop=LoopConfig(max_iterations=6, max_consecutive_tool_failures=10)),
                 paths,
                 ws,
                 checkpointer,
@@ -1043,7 +1043,7 @@ def test_runtime_max_iterations_and_timeout_stop_reasons(tmp_path: Path) -> None
             # --- timeout ---
             timeout_events: list[RuntimeEvent] = []
             timeout_runtime = AgentSessionRuntime(
-                HermesConfig(loop=LoopConfig(max_turn_seconds=1)),
+                LubanConfig(loop=LoopConfig(max_turn_seconds=1)),
                 paths,
                 ws,
                 checkpointer,
@@ -1068,7 +1068,7 @@ def test_runtime_max_iterations_and_timeout_stop_reasons(tmp_path: Path) -> None
 
             # --- HITL wait does not eat max_turn_seconds ---
             hitl_runtime = AgentSessionRuntime(
-                HermesConfig(
+                LubanConfig(
                     security=SecurityConfig(approval_mode="prompt"),
                     loop=LoopConfig(max_turn_seconds=1),
                 ),
@@ -1130,7 +1130,7 @@ def test_runtime_exact_max_iterations_step1_archive_and_inner_timeout(tmp_path: 
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             # --- max_iterations=1 ---
             rt1 = AgentSessionRuntime(
-                HermesConfig(loop=LoopConfig(max_iterations=1)),
+                LubanConfig(loop=LoopConfig(max_iterations=1)),
                 paths,
                 ws,
                 checkpointer,
@@ -1150,7 +1150,7 @@ def test_runtime_exact_max_iterations_step1_archive_and_inner_timeout(tmp_path: 
 
             # --- step-1 timeout archive ordering ---
             rt2 = AgentSessionRuntime(
-                HermesConfig(loop=LoopConfig(max_turn_seconds=1)),
+                LubanConfig(loop=LoopConfig(max_turn_seconds=1)),
                 paths,
                 ws,
                 checkpointer,
@@ -1172,7 +1172,7 @@ def test_runtime_exact_max_iterations_step1_archive_and_inner_timeout(tmp_path: 
 
             # --- non-budget inner TimeoutError ---
             rt3 = AgentSessionRuntime(
-                HermesConfig(loop=LoopConfig(max_turn_seconds=30)),
+                LubanConfig(loop=LoopConfig(max_turn_seconds=30)),
                 paths,
                 ws,
                 checkpointer,

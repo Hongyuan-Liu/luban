@@ -22,7 +22,7 @@
 [repl.py](../../luban/cli/repl.py#L104-L108) 通过 `input_fn is input and output_fn is None and sys.stdin.isatty() and sys.stdout.isatty()` 自动决定是否启用 Rich + Prompt Toolkit 的 `TerminalUI`：真实终端下提供完整 TUI 体验，管道调用或单元测试注入自定义 `input_fn`/`output_fn` 时自动退化为纯文本行输出，做到**交互华丽但 100% 可单测**。
 
 在 [tui.py](../../luban/cli/tui.py) 中还有三处高频体验细节：
-- **实时双前缀补全**：`HermesSlashCompleter`（[L84-L152](../../luban/cli/tui.py#L84-L152)）同时支持 `/`（内置命令 + 动态发现的技能）与 `@`（工作区文件/目录，带 3 秒内存缓存避免每次按键全盘 `os.walk`）；
+- **实时双前缀补全**：`LubanSlashCompleter`（[L84-L152](../../luban/cli/tui.py#L84-L152)）同时支持 `/`（内置命令 + 动态发现的技能）与 `@`（工作区文件/目录，带 3 秒内存缓存避免每次按键全盘 `os.walk`）；
 - **非全屏内联选择器**：`/resume`（`select_session`，[L472-L533](../../luban/cli/tui.py#L472-L533)）与 `/model` 使用 `Application(full_screen=False, erase_when_done=True)`，上下键选中后立即擦除菜单不破坏终端回滚历史；
 - **双 `Ctrl+C` 逃生舱**：[repl.py](../../luban/cli/repl.py#L455-L478) 首次按下 `SIGINT` 时调用 `runtime.cancel_turn()` 优雅取消并保留 REPL，若子进程卡死则再按一次 `Ctrl+C` 直接 `os._exit(130)` 强制退出。
 
@@ -32,7 +32,7 @@
 
 | 脚本 | 职责 | 跨模块协作方式 |
 | :--- | :--- | :--- |
-| [markdown.js](../../luban/web/static/markdown.js) | 零依赖 XSS 安全 Markdown 与轻量代码高亮 | 挂载 `window.HermesMarkdown` |
+| [markdown.js](../../luban/web/static/markdown.js) | 零依赖 XSS 安全 Markdown 与轻量代码高亮 | 挂载 `window.LubanMarkdown` |
 | [app.js](../../luban/web/static/app.js) | 全局 `state`、`apiFetch`、SSE 流式渲染、事件初始化 | 创建并导出 `window.DH` 命名空间 |
 | [sidebar.js](../../luban/web/static/sidebar.js) | 左侧会话列表、搜索过滤、重命名/归档/删除 | 读写 `window.DH.state` 并挂载会话方法 |
 | [composer.js](../../luban/web/static/composer.js) | `/` 补全菜单、`+` 文件/上传、模型与安全 Popover | 消费 `window.DH` 并统一管理弹窗互斥 |
@@ -251,7 +251,7 @@ def _build_chat_prompt(req: ChatRequest, workspace_dir: Path) -> str:
 
 **解读要点**：
 - 采用 `exclude_none=True` 做细粒度局部 Patch，修改「循环步数」不会意外覆盖「记忆预算」；
-- 先调用 `runtime.update_config()` 验证并热重建 `HermesAgentBundle`，成功后再回写 `config.yaml`，防止非法配置把磁盘文件写坏。
+- 先调用 `runtime.update_config()` 验证并热重建 `LubanAgentBundle`，成功后再回写 `config.yaml`，防止非法配置把磁盘文件写坏。
 
 ---
 

@@ -24,7 +24,7 @@ Luban（鲁班）基于 `deepagents==0.7.41` + LangChain / LangGraph 原语构�
 | :--- | :--- | :--- |
 | **双端交互入口** | [luban/cli/](../../luban/cli/)、[luban/web/](../../luban/web/) | Rich + Prompt Toolkit 终端 TUI、零构建三栏 Web 工作台、统一配置中心、无闪烁 SSE 流式输出 |
 | **统一会话运行时** | [luban/runtime/](../../luban/runtime/) | `AgentSessionRuntime` 异步事件流、HITL 暂停恢复、`/undo` `/retry` `/compress` `/review`、中断状态修补 |
-| **Agent 装配与后端** | [luban/agent/](../../luban/agent/) | `build_hermes_agent` 统一装配、`CompositeBackend` 虚拟路径沙箱、多模型 Fallback、只读 `reviewer` 子代理 |
+| **Agent 装配与后端** | [luban/agent/](../../luban/agent/) | `build_luban_agent` 统一装配、`CompositeBackend` 虚拟路径沙箱、多模型 Fallback、只读 `reviewer` 子代理 |
 | **中间件管线** | [luban/middleware/](../../luban/middleware/) | 冻结上下文与记忆、学习反思搭便车提醒、渐进技能 Pin、有界循环熔断、增量归档、非交互拦截 |
 | **工具与安全防线** | [luban/tools/](../../luban/tools/)、[luban/security/](../../luban/security/) | 窄腰工具注册表、MCP 热加载、SSRF 防护 `web_fetch`、高危命令正则检测与 `[y/s/a/n/e]` 审批 |
 | **记忆、技能与归档** | [luban/memory/](../../luban/memory/)、[luban/skills/](../../luban/skills/)、[luban/storage/](../../luban/storage/) | `MEMORY.md`/`USER.md` 字符预算与文件锁、`SKILL.md` 渐进披露、SQLite Checkpointer + FTS5 全文归档 |
@@ -40,10 +40,10 @@ Luban 采用严格的**单向分层依赖**：上层只依赖下层，同层入�
 flowchart TD
     L6["L6 入口层: cli/ (TUI 与 Click 命令) | web/ (FastAPI 与零构建前端)"]
     L5["L5 运行时层: runtime/ (AgentSessionRuntime, RuntimeEvent, 斜杠命令, input_expander)"]
-    L4["L4 装配层: agent/ (build_hermes_agent, CompositeBackend, Models, SubAgents)"]
+    L4["L4 装配层: agent/ (build_luban_agent, CompositeBackend, Models, SubAgents)"]
     L3["L3 扩展层: middleware/ (7 个核心中间件) | tools/ (ToolsetRegistry, MCP, web_fetch)"]
     L2["L2 领域层: memory/ | skills/ | security/ | storage/"]
-    L1["L1 基础层: config/ (HermesPaths, HermesConfig, 0600 .env, redact_secrets)"]
+    L1["L1 基础层: config/ (LubanPaths, LubanConfig, 0600 .env, redact_secrets)"]
     SDK["底层框架: DeepAgents 0.7.41 + LangChain / LangGraph"]
 
     L6 --> L5
@@ -113,7 +113,7 @@ luban run "列出当前工作区根目录的文件" --workspace .
 | 术语 / 标识符 | 真实含义 | 常见误区与关键区别 |
 | :--- | :--- | :--- |
 | **`thread_id` vs `session_id`** | `thread_id` 是 LangGraph Checkpointer 的对话线程键；`session_id` 是 `SessionArchive` 里的归档分段 ID | 同一个 `thread_id` 在触发 `/compress` 或自动压缩后会切分出新的 `session_id`（通过父子谱系关联），两者不是 1:1 |
-| **`HermesAgentBundle`** | [factory.py](../../luban/agent/factory.py) 返回的装配产物，打包了编译后的 `graph`、`backend`、`memory_store`、`skill_manager`、`approval_policy`、`session_archive` | 运行时切换模型或配置时，只需重建整个 `HermesAgentBundle` 并继承旧的审批白名单，无需重启进程 |
+| **`LubanAgentBundle`** | [factory.py](../../luban/agent/factory.py) 返回的装配产物，打包了编译后的 `graph`、`backend`、`memory_store`、`skill_manager`、`approval_policy`、`session_archive` | 运行时切换模型或配置时，只需重建整个 `LubanAgentBundle` 并继承旧的审批白名单，无需重启进程 |
 | **`RuntimeEvent`** | [events.py](../../luban/runtime/events.py) 定义的 7 种不可变事件（`TextDelta`、`ToolCallStart`、`ToolCallResult`、`ApprovalRequired`、`StatusNotice`、`TurnCompleted`、`TurnError`） | 运行时只产出事件，不碰终端打印也不碰 HTTP/SSE 编码，保证 CLI 与 Web 行为严格一致 |
 | **Prompt Cache 守恒** | 在单会话生命周期内冻结系统上下文、记忆快照与技能索引，避免每轮改写 System Prompt 导致前缀缓存失效 | 记忆更新和反思提醒不会原地改写系统提示词，而是延迟到下一轮或以瞬态消息搭便车注入 |
 | **窄腰工具体系** | 只给模型极少数高正交的基础原语（文件读写、Shell、检索、记忆、技能），拒绝堆砌几十个重叠工具 | 工具数量越少，模型选择越稳定、System Prompt 越短、安全审计面也越小 |

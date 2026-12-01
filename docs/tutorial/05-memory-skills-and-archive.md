@@ -13,9 +13,9 @@
 主流模型（Anthropic / OpenAI / DeepSeek 等）都对稳定的 System Prompt 与历史消息前缀提供高折扣缓存。如果 Agent 在第 3 轮写入一条新记忆或创建了一个新技能，立刻把 System Prompt 改掉，前面所有轮次的缓存前缀就会瞬间作废。
 
 Luban 的统一解法是**「磁盘立即生效，系统提示词按会话冻结」**：
-- **记忆冻结**：[HermesMemoryMiddleware](../../luban/middleware/memory.py#L35-L83) 只在会话第 1 轮从磁盘加载 `MEMORY.md`（项目事实，默认上限 2200 字符）与 `USER.md`（用户偏好，默认上限 1375 字符），渲染后冻结到私有状态 `frozen_memory_block`。会话中途调用 `memory` 工具会立即安全落盘，但不会改写当前会话的 System Prompt，待 `/new` 开启新会话时自动生效。
+- **记忆冻结**：[LubanMemoryMiddleware](../../luban/middleware/memory.py#L35-L83) 只在会话第 1 轮从磁盘加载 `MEMORY.md`（项目事实，默认上限 2200 字符）与 `USER.md`（用户偏好，默认上限 1375 字符），渲染后冻结到私有状态 `frozen_memory_block`。会话中途调用 `memory` 工具会立即安全落盘，但不会改写当前会话的 System Prompt，待 `/new` 开启新会话时自动生效。
 - **学习反思「下轮搭便车」**：[LearningNudgeMiddleware](../../luban/middleware/learning_nudge.py#L45-L74) 不在轮次末尾额外发起一次 LLM 反思调用（避免增加尾延迟），也不改动 System Prompt，而是在满足阈值（默认 `interval_turns=3` 且 `min_tool_calls=5`）后设置 `pending_learning_nudge=True`，在**下一轮用户输入发送给模型前**，于消息列表末尾临时追加一条带 `lc_source="learning_nudge"` 的瞬态 `HumanMessage`，绝不写回持久化状态，也不进入归档。
-- **技能渐进式披露与同会话 Pin**：[HermesSkillsMiddleware](../../luban/middleware/skills.py#L34-L174) 启动时只将所有启用技能的 `name` 与 `description`（YAML Frontmatter）索引冻结在 `skills_metadata` 中；用户或模型需要某个技能完整正文时，再按需读取或通过 `/<skill>` 触发 `pinned_skills`。即使技能是在**当前会话中途刚创建的**（不在冻结索引中），中间件也会直接探测后端 `sources` 目录下载并 Pin 注入，依然不破坏 System Prompt 前缀。
+- **技能渐进式披露与同会话 Pin**：[LubanSkillsMiddleware](../../luban/middleware/skills.py#L34-L174) 启动时只将所有启用技能的 `name` 与 `description`（YAML Frontmatter）索引冻结在 `skills_metadata` 中；用户或模型需要某个技能完整正文时，再按需读取或通过 `/<skill>` 触发 `pinned_skills`。即使技能是在**当前会话中途刚创建的**（不在冻结索引中），中间件也会直接探测后端 `sources` 目录下载并 Pin 注入，依然不破坏 System Prompt 前缀。
 
 ### 1.2 `CuratedMemoryStore` 的四道写入防线
 
@@ -40,9 +40,9 @@ Luban 的统一解法是**「磁盘立即生效，系统提示词按会话冻结
 
 ```mermaid
 flowchart TD
-    U["用户输入 / 工具调用"] --> M1["HermesMemoryMiddleware"]
+    U["用户输入 / 工具调用"] --> M1["LubanMemoryMiddleware"]
     M1 -->|"首轮加载并冻结"| S1["frozen_memory_block (System Prompt 前缀稳定)"]
-    M1 --> M2["HermesSkillsMiddleware"]
+    M1 --> M2["LubanSkillsMiddleware"]
     M2 -->|"首轮冻结索引 / 中途 /skill 探测后端"| S2["skills_metadata + pinned_skills"]
     M2 --> M3["LearningNudgeMiddleware"]
     M3 -->|"达阈值时下轮末尾追加瞬态 HumanMessage"| LLM["LLM 推理与工具执行"]
@@ -65,7 +65,7 @@ flowchart TD
 ```python
     def before_agent(
         self,
-        state: HermesMemoryState,
+        state: LubanMemoryState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
         """Reset turn failure cap and freeze curated memory on turn 1 of a thread."""

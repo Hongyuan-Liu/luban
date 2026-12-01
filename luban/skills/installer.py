@@ -271,7 +271,7 @@ def install_skills_from_source(
             guard=guard,
         )
 
-    with tempfile.TemporaryDirectory(prefix="dhermes_skill_install_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="luban_skill_install_") as tmp:
         clone_dir = Path(tmp) / "repo"
         cmd = ["git", "clone", "--depth", "1"]
         if ref:

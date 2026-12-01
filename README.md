@@ -18,10 +18,10 @@
 ```mermaid
 flowchart TD
     Surfaces["入口层: cli/ (TUI & 子命令) | web/ (轻量三栏工作台 & 模型配置)"] --> Runtime["会话运行时: runtime/ (AgentSessionRuntime, 流式事件, /resume /undo /compress)"]
-    Runtime --> Agent["装配层: agent/ (build_hermes_agent, CompositeBackend, Models, SubAgents)"]
+    Runtime --> Agent["装配层: agent/ (build_luban_agent, CompositeBackend, Models, SubAgents)"]
     Agent --> Ext["扩展层: middleware/ (5 个核心中间件) | tools/ (ToolsetRegistry & MCP)"]
     Ext --> Domain["领域层: memory/ | skills/ | security/ | storage/"]
-    Domain --> Config["基础层: config/ (HermesPaths, HermesConfig, 密钥脱敏)"]
+    Domain --> Config["基础层: config/ (LubanPaths, LubanConfig, 密钥脱敏)"]
     Agent --> SDK["DeepAgents 0.7.41 + LangChain / LangGraph"]
 ```
 
@@ -103,7 +103,7 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 │   ├── skills/                      # SKILL.md 生命周期管理、通用技能包安装器、内置技能
 │   ├── tools/                       # ToolsetRegistry、memory/skill/session_search/web_fetch/MCP
 │   ├── middleware/                  # 冻结上下文、冻结记忆、学习反思提醒、循环熔断护栏、渐进技能、增量归档、非交互拦截
-│   ├── agent/                       # build_hermes_agent、正则 grep 后端、ModelFactory、SubAgents (researcher / reviewer)
+│   ├── agent/                       # build_luban_agent、正则 grep 后端、ModelFactory、SubAgents (researcher / reviewer)
 │   ├── runtime/                     # 异步流式状态机、有界循环与状态修补、HITL 恢复、/review /resume /undo /retry /compress
 │   ├── web/                         # 本地 FastAPI 服务、统一设置中心（模型/配置/MCP）、零构建前端
 │   │   └── static/                  # index.html / styles.css / logo.png / markdown.js / app.js / sidebar.js / composer.js / inspector.js / providers.js

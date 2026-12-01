@@ -10,7 +10,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Protocol
 
-from luban.config import HermesConfig
+from luban.config import LubanConfig
 from luban.storage import SessionArchive
 
 _SLASH_CMD_RE = re.compile(r"^/([a-zA-Z0-9_-]+)(?:\s+(.*))?$", re.DOTALL)
@@ -76,7 +76,7 @@ class SlashCommandResult:
 class CommandRuntimeProtocol(Protocol):
     """Runtime capabilities consumed by shared slash-command handlers."""
 
-    config: HermesConfig
+    config: LubanConfig
     session_archive: SessionArchive
 
     def rotate_session_thread(self, thread_id: str) -> str: ...

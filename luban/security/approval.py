@@ -11,7 +11,7 @@ from typing import Any, Literal
 from langchain.agents.middleware import InterruptOnConfig
 from langchain.agents.middleware.types import ToolCallRequest
 
-from luban.config import HermesPaths, SecurityConfig, load_config, save_config
+from luban.config import LubanPaths, SecurityConfig, load_config, save_config
 from luban.security.command_detector import (
     DangerMatch,
     DangerousCommandDetector,
@@ -19,7 +19,9 @@ from luban.security.command_detector import (
 )
 
 # Frozen once at import time so runtime env mutations cannot escalate privileges.
-_ENV_YOLO_FROZEN: bool = os.environ.get("DEEPAGENTS_HERMES_YOLO", "").strip().lower() in {
+_ENV_YOLO_FROZEN: bool = (
+    os.environ.get("LUBAN_YOLO") or os.environ.get("DEEPAGENTS_HERMES_YOLO") or ""
+).strip().lower() in {
     "1",
     "true",
     "yes",
@@ -94,7 +96,7 @@ class ApprovalPolicy:
     def __init__(
         self,
         config: SecurityConfig,
-        paths: HermesPaths | None = None,
+        paths: LubanPaths | None = None,
         *,
         detector: DangerousCommandDetector | None = None,
     ) -> None:

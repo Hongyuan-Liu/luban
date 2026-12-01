@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Luban · 鲁班工作台</title>
   <link rel="icon" type="image/png" href="/static/logo.png?v=39" />
-  <link rel="stylesheet" href="/static/styles.css?v=36" />
+  <link rel="stylesheet" href="/static/styles.css?v=41" />
 </head>
 <body>
   <header class="topbar">
@@ -20,6 +20,8 @@
     </div>
 
     <div class="topbar-center">
+      <button type="button" id="active-workspace-label" class="topbar-ws-pill" title="当前工作目录（点击打开或切换项目）"></button>
+      <span class="topbar-sep">/</span>
       <span id="active-chat-label" class="topbar-chat-title">新对话</span>
     </div>
 
@@ -48,7 +50,7 @@
         </button>
         <div class="search-wrap">
           <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="sidebar-filter" class="search-input-minimal" type="search" placeholder="搜索对话..." />
+          <input id="sidebar-filter" class="search-input-minimal" type="search" placeholder="搜索项目或对话..." />
         </div>
       </div>
 
@@ -145,9 +147,9 @@
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/markdown.js?v=34"></script>
-  <script src="/static/app.js?v=40"></script>
-  <script src="/static/sidebar.js?v=34"></script>
+  <script src="/static/markdown.js?v=43"></script>
+  <script src="/static/app.js?v=43"></script>
+  <script src="/static/sidebar.js?v=42"></script>
   <script src="/static/composer.js?v=40"></script>
   <script src="/static/inspector.js?v=35"></script>
   <script src="/static/providers.js?v=40"></script>

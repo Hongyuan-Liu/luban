@@ -1,4 +1,4 @@
-"""Unit tests for universal `dhermes skills install` / `remove` skill-pack installer."""
+"""Unit tests for universal `luban skills install` / `remove` skill-pack installer."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def test_install_skills_from_local_pack_with_supporting_files_and_cli(tmp_path: 
     rep_force = install_skills_from_source(str(pack_root), target_dir, force=True)
     assert rep_force.updated == ["alpha-skill", "beta-skill"]
 
-    # CLI `dhermes skills install` + `packs` + pack-level `remove`
+    # CLI `luban skills install` + `packs` + pack-level `remove`
     runner = CliRunner()
     env = {"DEEPAGENTS_HERMES_HOME": str(tmp_path / "cli_home")}
     res_inst = runner.invoke(

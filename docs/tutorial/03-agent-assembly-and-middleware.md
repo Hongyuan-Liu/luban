@@ -2,7 +2,7 @@
 
 > 对应源码：[factory.py](../../luban/agent/factory.py)、[backend.py](../../luban/agent/backend.py)、[models.py](../../luban/agent/models.py)、[context.py](../../luban/middleware/context.py)
 
-拿到 `HermesConfig` 与 `HermesPaths` 后，Luban 并不是把所有 Prompt 和工具揉进一个巨型类里，而是通过 `build_hermes_agent()` 声明式地拼装出 **服务实例 + 虚拟文件系统 + 模型链 + 中间件栈**，再交给 `deepagents.create_deep_agent()` 编译为 LangGraph `CompiledStateGraph`。本章拆解这一装配层的核心机制。
+拿到 `LubanConfig` 与 `LubanPaths` 后，Luban 并不是把所有 Prompt 和工具揉进一个巨型类里，而是通过 `build_luban_agent()` 声明式地拼装出 **服务实例 + 虚拟文件系统 + 模型链 + 中间件栈**，再交给 `deepagents.create_deep_agent()` 编译为 LangGraph `CompiledStateGraph`。本章拆解这一装配层的核心机制。
 
 ---
 
@@ -17,7 +17,7 @@ Luban 利用 DeepAgents 的「按 `middleware.name` 原地替换默认槽位」�
 - **替换压缩槽位**：`_build_summarization_middleware()` 占据 `SummarizationMiddleware` 槽位，把 `config.context.auto_compact_threshold` 绑定到按模型上下文比例（或无 `profile` 时的 200k 兜底 Token 阈值）触发的自动摘要；
 - **替换文件槽位**：读写模式传入带自定义 `grep` 描述的 `FilesystemMiddleware`，只读模式（如评测或受限沙箱）切换为 `_build_read_only_fs_middleware()`；
 - **按需关闭子 Agent**：当 `config.toolsets.subagents_enabled` 为 `False` 时，注入空实现 `_DisabledSubAgentMiddleware`（`name == "SubAgentMiddleware"`），零侵入屏蔽默认子 Agent 能力；
-- **替换技能槽位**：`HermesSkillsMiddleware` 保留 `name="SkillsMiddleware"`，原地替换默认技能中间件，从而在不改变底层图结构的前提下实现「同会话技能 Pin 住、保护 Prompt Cache」；
+- **替换技能槽位**：`LubanSkillsMiddleware` 保留 `name="SkillsMiddleware"`，原地替换默认技能中间件，从而在不改变底层图结构的前提下实现「同会话技能 Pin 住、保护 Prompt Cache」；
 - **其余中间件严格排序**：上下文冻结 → 记忆注入 → 学习提醒 → 会话归档 → 循环熔断 → 非交互危险命令拦截 → 模型降级回退。
 
 ### 1.2 `CompositeBackend` 虚拟路径与权限边界
@@ -38,9 +38,9 @@ Luban 用 `CompositeBackend` 将不同目录映射为统一虚拟路径，并叠
 
 `unwrap_chat_model()` 在装配期把 `RunnableWithFallbacks` 拆回 `(active_model, fallback_models)`，既不重复造两套模型工厂，又避免图编译阶段类型不兼容。
 
-### 1.4 `HermesContextMiddleware` 的 Git 边界发现与首轮冻结
+### 1.4 `LubanContextMiddleware` 的 Git 边界发现与首轮冻结
 
-项目上下文文件（`SOUL.md`、`.hermes.md`/`HERMES.md`、`AGENTS.md`/`agents.md`）若每轮都重新读盘并拼接到 System Prompt，不仅浪费 I/O，一旦磁盘文件在中途被修改，还会让整条会话的 **Prompt Cache 瞬间失效**。因此 Luban 选择：
+项目上下文文件（`SOUL.md`、`.luban.md`/`LUBAN.md`、`AGENTS.md`/`agents.md`）若每轮都重新读盘并拼接到 System Prompt，不仅浪费 I/O，一旦磁盘文件在中途被修改，还会让整条会话的 **Prompt Cache 瞬间失效**。因此 Luban 选择：
 - 沿 `workspace_dir` 向上扫描至最近的 `.git` 根目录即止，避免误读父级无关仓库的规则；
 - 经 `ThreatScanner(scope="context")` 扫描拦截 Prompt Injection，并用「75% 头部 + 25% 尾部」截断超长文本；
 - 在 `before_agent` 阶段将结果写入私有状态 `frozen_context`，同会话后续轮次直接复用。
@@ -51,8 +51,8 @@ Luban 用 `CompositeBackend` 将不同目录映射为统一虚拟路径，并叠
 
 ```mermaid
 flowchart TD
-    CFG["HermesConfig + HermesPaths + workspace_dir"] --> SVC["初始化领域服务 (Memory / Skill / Archive / ApprovalPolicy)"]
-    CFG --> BKD["build_hermes_backend + mount_extra_skill_dirs"]
+    CFG["LubanConfig + LubanPaths + workspace_dir"] --> SVC["初始化领域服务 (Memory / Skill / Archive / ApprovalPolicy)"]
+    CFG --> BKD["build_luban_backend + mount_extra_skill_dirs"]
     CFG --> MDL["create_chat_model -> unwrap_chat_model"]
 
     BKD --> CB["CompositeBackend: / (workspace) + /memories/ + /skills/ + /builtin-skills/"]
@@ -65,12 +65,12 @@ flowchart TD
         M1["1. SummarizationMiddleware (槽位替换)"]
         M2["2. FilesystemMiddleware / ReadOnlyFS (槽位替换)"]
         M3["3. _DisabledSubAgentMiddleware (可选槽位替换)"]
-        M4["4. HermesContextMiddleware (首轮冻结 SOUL/HERMES/AGENTS)"]
-        M5["5. HermesMemoryMiddleware + LearningNudgeMiddleware"]
+        M4["4. LubanContextMiddleware (首轮冻结 SOUL/LUBAN/AGENTS)"]
+        M5["5. LubanMemoryMiddleware + LearningNudgeMiddleware"]
         M6["6. SessionArchiveMiddleware + LoopGuardMiddleware"]
         M7["7. CommandDenyMiddleware (仅 deny_dangerous)"]
         M8["8. ModelFallbackMiddleware (若存在 fallbacks)"]
-        M9["9. HermesSkillsMiddleware (name=SkillsMiddleware 槽位替换)"]
+        M9["9. LubanSkillsMiddleware (name=SkillsMiddleware 槽位替换)"]
         M1 --> M2 --> M3 --> M4 --> M5 --> M6 --> M7 --> M8 --> M9
     end
 
@@ -80,14 +80,14 @@ flowchart TD
     ACT --> CDA
     FB --> M8
     M9 --> CDA
-    CDA --> BUNDLE["HermesAgentBundle (graph + services + backend)"]
+    CDA --> BUNDLE["LubanAgentBundle (graph + services + backend)"]
 ```
 
 ---
 
 ## 3. 核心源码精读
 
-### 3.1 `build_hermes_agent`：槽位替换与中间件栈
+### 3.1 `build_luban_agent`：槽位替换与中间件栈
 
 在 [factory.py](../../luban/agent/factory.py#L199-L285) 中，所有内置与自定义中间件按固定顺序装入 `middlewares` 列表，并一次性传给 `create_deep_agent()`：
 
@@ -105,9 +105,9 @@ flowchart TD
         )
     if not config.toolsets.subagents_enabled:
         middlewares.append(_DisabledSubAgentMiddleware())
-    middlewares.append(HermesContextMiddleware(paths=paths, workspace_dir=workspace_dir, ...))
+    middlewares.append(LubanContextMiddleware(paths=paths, workspace_dir=workspace_dir, ...))
     if config.memory.enabled:
-        middlewares.append(HermesMemoryMiddleware(memory_store, ...))
+        middlewares.append(LubanMemoryMiddleware(memory_store, ...))
         if config.memory.learning_nudge_enabled:
             middlewares.append(LearningNudgeMiddleware(...))
     middlewares.append(SessionArchiveMiddleware(archive, source=source, model_name=model_label))
@@ -117,11 +117,11 @@ flowchart TD
     if fallback_models:
         middlewares.append(ModelFallbackMiddleware(fallback_models[0], *fallback_models[1:]))
     # Keep `name="SkillsMiddleware"` so create_deep_agent replaces the stock slot in-place.
-    middlewares.append(HermesSkillsMiddleware(backend=backend, sources=skill_sources, ...))
+    middlewares.append(LubanSkillsMiddleware(backend=backend, sources=skill_sources, ...))
 ```
 
 **解读要点**：
-- 返回值打包为 [HermesAgentBundle](../../luban/agent/factory.py#L65-L75)，把编译后的 `graph` 与 `memory_store`、`skill_manager`、`approval_policy`、`session_archive` 绑定在一起，供上层 `AgentSessionRuntime` 和 Web Inspector 直接操作同一份实例。
+- 返回值打包为 [LubanAgentBundle](../../luban/agent/factory.py#L65-L75)，把编译后的 `graph` 与 `memory_store`、`skill_manager`、`approval_policy`、`session_archive` 绑定在一起，供上层 `AgentSessionRuntime` 和 Web Inspector 直接操作同一份实例。
 - `interrupt_on=approval_policy.to_interrupt_on()` 仅在 `prompt` 模式下返回 `execute` 中断配置；在 `deny_dangerous` 模式下为 `None`，改由 `CommandDenyMiddleware` 拦截（详见第 04 章）。
 
 ### 3.2 `CompositeBackend` 虚拟路径与只读保护
@@ -129,9 +129,9 @@ flowchart TD
 见 [backend.py](../../luban/agent/backend.py#L177-L216)：
 
 ```python
-def build_hermes_backend(
+def build_luban_backend(
     workspace_dir: Path,
-    paths: HermesPaths,
+    paths: LubanPaths,
     *,
     shell_timeout: int = 120,
     read_only: bool = False,
@@ -178,14 +178,14 @@ def unwrap_chat_model(
 - [create_chat_model](../../luban/agent/models.py#L44-L69) 会对 `config.fallbacks` 去重并过滤与 `primary` 重复的模型名；当未配置备选模型时直接返回 `BaseChatModel`，有备选时返回 `primary.with_fallbacks(fallback_models)`。
 - `unwrap_chat_model()` 使得调用方无论是传自定义 mock 模型还是配置构造出的回退链，都能平滑接入 `create_deep_agent()`。
 
-### 3.4 `HermesContextMiddleware`：一次发现、全会话冻结
+### 3.4 `LubanContextMiddleware`：一次发现、全会话冻结
 
 见 [context.py](../../luban/middleware/context.py#L185-L218)：
 
 ```python
     def before_agent(
         self,
-        state: HermesContextState,
+        state: LubanContextState,
         runtime: Runtime[ContextT] | None = None,
     ) -> dict[str, Any] | None:
         del runtime
@@ -216,7 +216,7 @@ def unwrap_chat_model(
    ```
 2. **一行命令检查虚拟路由与写保护规则**：
    ```bash
-   uv run python -c "from pathlib import Path; from luban.config import resolve_paths; from luban.agent.backend import build_hermes_backend; b, p = build_hermes_backend(Path('.'), resolve_paths()); print('routes:', list(b.routes)); print('perms:', p)"
+   uv run python -c "from pathlib import Path; from luban.config import resolve_paths; from luban.agent.backend import build_luban_backend; b, p = build_luban_backend(Path('.'), resolve_paths()); print('routes:', list(b.routes)); print('perms:', p)"
    ```
    尝试将 `read_only=True` 传入上式，观察 `protected_paths` 自动增加 `"/**"` 且默认后端切换为 `_RegexFilesystemBackend`。
 

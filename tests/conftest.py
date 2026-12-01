@@ -18,7 +18,7 @@ from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from pydantic import Field, PrivateAttr
 
-from luban.config.paths import HermesPaths, resolve_paths
+from luban.config.paths import LubanPaths, resolve_paths
 
 
 def _extract_tool_name(
@@ -116,8 +116,8 @@ def hermes_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def hermes_paths(hermes_home: Path) -> HermesPaths:
-    """Provide initialized `HermesPaths` inside `hermes_home`."""
+def hermes_paths(hermes_home: Path) -> LubanPaths:
+    """Provide initialized `LubanPaths` inside `hermes_home`."""
     paths = resolve_paths(base_dir=hermes_home)
     paths.ensure_dirs()
     return paths

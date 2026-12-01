@@ -1,11 +1,11 @@
-"""Custom DeepAgents middleware stack for DeepAgents-Hermes."""
+"""Custom DeepAgents middleware stack for Luban."""
 
 from __future__ import annotations
 
 from luban.middleware.command_deny import CommandDenyMiddleware
 from luban.middleware.context import (
-    HermesContextMiddleware,
-    HermesContextState,
+    LubanContextMiddleware,
+    LubanContextState,
 )
 from luban.middleware.learning_nudge import (
     LearningNudgeMiddleware,
@@ -19,28 +19,28 @@ from luban.middleware.loop_guard import (
     loop_guard_turn_scope,
 )
 from luban.middleware.memory import (
-    HermesMemoryMiddleware,
-    HermesMemoryState,
+    LubanMemoryMiddleware,
+    LubanMemoryState,
 )
 from luban.middleware.session_archive import (
     SessionArchiveMiddleware,
     SessionArchiveState,
 )
-from luban.middleware.skills import HermesSkillsMiddleware
+from luban.middleware.skills import LubanSkillsMiddleware
 
 __all__ = [
     "CommandDenyMiddleware",
-    "HermesContextMiddleware",
-    "HermesContextState",
-    "HermesMemoryMiddleware",
-    "HermesMemoryState",
-    "HermesSkillsMiddleware",
     "LearningNudgeMiddleware",
     "LearningNudgeState",
     "LoopCircuitBreakerError",
     "LoopGuardMiddleware",
     "LoopGuardState",
     "LoopIterationLimitError",
+    "LubanContextMiddleware",
+    "LubanContextState",
+    "LubanMemoryMiddleware",
+    "LubanMemoryState",
+    "LubanSkillsMiddleware",
     "SessionArchiveMiddleware",
     "SessionArchiveState",
     "loop_guard_turn_scope",

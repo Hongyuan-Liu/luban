@@ -46,7 +46,7 @@ Shell 执行面临的核心矛盾是：**CLI 有真人盯屏可做交互审批�
 
 ```mermaid
 flowchart TD
-    CFG["HermesConfig (toolsets + mcp_servers + security)"] --> REG["ToolsetRegistry.build_tools (check_fn 门控)"]
+    CFG["LubanConfig (toolsets + mcp_servers + security)"] --> REG["ToolsetRegistry.build_tools (check_fn 门控)"]
     CFG --> MCP["MCPLoader / Web /v1/mcp 热重载 (15s 超时)"]
     REG --> TOOLS["Active BaseTool 列表"]
     MCP --> TOOLS
@@ -162,7 +162,7 @@ flowchart TD
                     current_url,
                     timeout=_DEFAULT_TIMEOUT,
                     follow_redirects=False,
-                    headers={"User-Agent": "DeepAgents-Hermes/0.1"},
+                    headers={"User-Agent": "Luban/0.1"},
                 )
             except httpx.HTTPError as exc:
                 return json.dumps(

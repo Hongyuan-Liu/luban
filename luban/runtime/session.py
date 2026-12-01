@@ -25,9 +25,9 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END
 from langgraph.types import Checkpointer
 
-from luban.agent import BUILTIN_SKILLS_DIR, HermesAgentBundle, build_hermes_agent
+from luban.agent import BUILTIN_SKILLS_DIR, LubanAgentBundle, build_luban_agent
 from luban.agent.models import unwrap_chat_model
-from luban.config import HermesConfig, HermesPaths, ModelConfig, redact_secrets
+from luban.config import LubanConfig, LubanPaths, ModelConfig, redact_secrets
 from luban.middleware import (
     LoopCircuitBreakerError,
     LoopIterationLimitError,
@@ -86,8 +86,8 @@ class AgentSessionRuntime:
 
     def __init__(
         self,
-        config: HermesConfig,
-        paths: HermesPaths,
+        config: LubanConfig,
+        paths: LubanPaths,
         workspace_dir: Path,
         checkpointer: Checkpointer,
         *,
@@ -115,16 +115,16 @@ class AgentSessionRuntime:
         self._extra_tools = tuple(extra_tools)
         self._last_undone_prompts: dict[str, str] = {}
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
-        self.bundle: HermesAgentBundle = self._build_bundle(config, model_override)
+        self.bundle: LubanAgentBundle = self._build_bundle(config, model_override)
 
     def _build_bundle(
         self,
-        config: HermesConfig,
+        config: LubanConfig,
         model_override: BaseChatModel | None,
         *,
-        previous_bundle: HermesAgentBundle | None = None,
-    ) -> HermesAgentBundle:
-        bundle = build_hermes_agent(
+        previous_bundle: LubanAgentBundle | None = None,
+    ) -> LubanAgentBundle:
+        bundle = build_luban_agent(
             config,
             self.paths,
             workspace_dir=self.workspace_dir,
@@ -250,14 +250,34 @@ class AgentSessionRuntime:
         )
         return self.bundle.approval_policy.approval_mode
 
+    def set_workspace(self, workspace_dir: Path | str) -> Path:
+        """Hot-switch the active workspace directory and rebuild the agent bundle."""
+        resolved = Path(workspace_dir).expanduser().resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"工作目录不存在或不是文件夹：{resolved}")
+        if resolved == self.workspace_dir.resolve():
+            return resolved
+        prev_workspace = self.workspace_dir
+        self.workspace_dir = resolved
+        try:
+            self.bundle = self._build_bundle(
+                self.config,
+                self._model_override,
+                previous_bundle=self.bundle,
+            )
+        except Exception:
+            self.workspace_dir = prev_workspace
+            raise
+        return resolved
+
     def update_config(
         self,
-        new_config: HermesConfig,
+        new_config: LubanConfig,
         *,
         sync_approval_mode: bool = False,
         extra_tools: Sequence[BaseTool] | None = None,
-    ) -> HermesConfig:
-        """Hot-reload the agent graph with an updated behavioral `HermesConfig`."""
+    ) -> LubanConfig:
+        """Hot-reload the agent graph with an updated behavioral `LubanConfig`."""
         prev_override = self._approval_mode_override
         prev_extra_tools = self._extra_tools
         if sync_approval_mode:
@@ -336,6 +356,7 @@ class AgentSessionRuntime:
                     thread_id,
                     source=self._source,
                     model=self.current_model_name(),
+                    workspace_dir=str(self.workspace_dir.resolve()),
                 )
 
         prior_count = int(values.get("archived_message_count") or 0)

@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from luban.config.loader import load_env_secrets, redact_secrets
-from luban.config.paths import HermesPaths
+from luban.config.paths import LubanPaths
 
 LOGGER_NAME = "luban"
 
@@ -55,7 +55,7 @@ class SecretRedactingFormatter(logging.Formatter):
 
 
 def setup_logging(
-    paths: HermesPaths,
+    paths: LubanPaths,
     *,
     level: str = "INFO",
     include_gateway: bool = False,

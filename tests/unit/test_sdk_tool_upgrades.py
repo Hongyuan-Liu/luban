@@ -6,8 +6,8 @@ from pathlib import Path
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from luban.agent import build_hermes_agent, build_hermes_backend
-from luban.config import HermesConfig, resolve_paths
+from luban.agent import build_luban_agent, build_luban_backend
+from luban.config import LubanConfig, resolve_paths
 from luban.middleware import SessionArchiveMiddleware
 from luban.storage import SessionArchive
 from tests.conftest import ScriptedFakeChatModel
@@ -24,7 +24,7 @@ def test_regex_grep_backend_supports_regex_and_host_absolute_paths(tmp_path: Pat
         encoding="utf-8",
     )
 
-    backend, _ = build_hermes_backend(ws, paths)
+    backend, _ = build_luban_backend(ws, paths)
     res = backend.grep(r"ValueError|assert\s+True", path="/pkg")
     assert res.error is None
     assert res.matches is not None
@@ -51,11 +51,11 @@ def test_subagents_enabled_false_omits_task_tool(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    cfg = HermesConfig.model_validate(
+    cfg = LubanConfig.model_validate(
         {"toolsets": {"enabled": ["learning"], "subagents_enabled": False}}
     )
     fake_llm = ScriptedFakeChatModel(responses=[AIMessage(content="ok")])
-    bundle = build_hermes_agent(cfg, paths, workspace_dir=ws, model=fake_llm)
+    bundle = build_luban_agent(cfg, paths, workspace_dir=ws, model=fake_llm)
     try:
         tools_node = bundle.graph.nodes.get("tools")
         assert tools_node is not None

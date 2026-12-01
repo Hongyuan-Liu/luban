@@ -1,4 +1,4 @@
-"""Hermes skills middleware preserving Prompt Cache invariance and same-session pinning."""
+"""Luban skills middleware preserving Prompt Cache invariance and same-session pinning."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _is_safe_skill_name(name: str) -> bool:
     return not name.startswith(".")
 
 
-class HermesSkillsMiddleware(SkillsMiddleware[ContextT, ResponseT]):
+class LubanSkillsMiddleware(SkillsMiddleware[ContextT, ResponseT]):
     """Drop-in replacement for `SkillsMiddleware` keeping `skills_metadata` frozen per session.
 
     When `pinned_skills` contains a skill created mid-session (not yet in the frozen

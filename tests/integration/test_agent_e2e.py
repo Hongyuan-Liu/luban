@@ -1,4 +1,4 @@
-"""End-to-end integration tests for Hermes agent assembly, cache, HITL, and learning."""
+"""End-to-end integration tests for Luban agent assembly, cache, HITL, and learning."""
 
 from __future__ import annotations
 
@@ -16,17 +16,17 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from luban.agent import (
-    HermesAgentBundle,
+    LubanAgentBundle,
     ModelFactory,
     build_default_subagents,
     build_general_purpose_subagent,
-    build_hermes_agent,
-    build_hermes_backend,
+    build_luban_agent,
+    build_luban_backend,
     create_chat_model,
 )
 from luban.config import (
     ContextConfig,
-    HermesConfig,
+    LubanConfig,
     ModelConfig,
     SecurityConfig,
     SkillsConfig,
@@ -68,15 +68,15 @@ def test_e2e_frozen_prompt_cache_and_next_session_memory_refresh(tmp_path: Path)
 
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            bundle = build_hermes_agent(
-                HermesConfig(),
+            bundle = build_luban_agent(
+                LubanConfig(),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
                 model=fake_llm,
             )
             try:
-                assert isinstance(bundle, HermesAgentBundle)
+                assert isinstance(bundle, LubanAgentBundle)
                 assert isinstance(bundle.backend, CompositeBackend)
                 await bundle.graph.ainvoke(
                     {"messages": [HumanMessage(content="Remember I prefer pytest")]},
@@ -142,8 +142,8 @@ def test_e2e_skill_create_cache_invariance_and_same_session_pin(tmp_path: Path) 
 
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            bundle = build_hermes_agent(
-                HermesConfig(),
+            bundle = build_luban_agent(
+                LubanConfig(),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
@@ -238,15 +238,15 @@ def test_e2e_hitl_dangerous_execute_interrupt_and_resume(tmp_path: Path) -> None
 
     async def _run() -> tuple[Any, Any, dict[str, Any]]:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            prompt_bundle = build_hermes_agent(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+            prompt_bundle = build_luban_agent(
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
                 model=prompt_llm,
             )
-            deny_bundle = build_hermes_agent(
-                HermesConfig(security=SecurityConfig(approval_mode="deny_dangerous")),
+            deny_bundle = build_luban_agent(
+                LubanConfig(security=SecurityConfig(approval_mode="deny_dangerous")),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
@@ -305,7 +305,7 @@ def test_e2e_session_archive_recall(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    cfg = HermesConfig()
+    cfg = LubanConfig()
     fake_llm = ScriptedFakeChatModel(
         responses=[
             AIMessage(content="Finished quantum-pickle analysis."),
@@ -328,7 +328,7 @@ def test_e2e_session_archive_recall(tmp_path: Path) -> None:
     async def _run() -> None:
         nonlocal search_tool_result
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            bundle = build_hermes_agent(
+            bundle = build_luban_agent(
                 cfg,
                 paths,
                 workspace_dir=ws,
@@ -394,16 +394,16 @@ def test_e2e_read_only_backend_omits_execute_and_enforces_permissions(tmp_path: 
 
     async def _run() -> tuple[dict[str, Any], dict[str, Any]]:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            ro_bundle = build_hermes_agent(
-                HermesConfig(),
+            ro_bundle = build_luban_agent(
+                LubanConfig(),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
                 model=ro_llm,
                 read_only_backend=True,
             )
-            rw_bundle = build_hermes_agent(
-                HermesConfig(),
+            rw_bundle = build_luban_agent(
+                LubanConfig(),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
@@ -437,8 +437,8 @@ def test_e2e_read_only_backend_omits_execute_and_enforces_permissions(tmp_path: 
     assert "not a valid tool" in str(ro_tool_msgs[0].content).lower()
     assert "permission denied" in str(rw_tool_msgs[0].content).lower()
 
-    # Direct verification of build_hermes_backend permissions & routing
-    backend, perms = build_hermes_backend(ws, paths, read_only=True)
+    # Direct verification of build_luban_backend permissions & routing
+    backend, perms = build_luban_backend(ws, paths, read_only=True)
     assert "/memories/" in backend.routes
     assert "/skills/" in backend.routes
     assert "/builtin-skills/" in backend.routes
@@ -495,7 +495,7 @@ def test_agent_models_fallbacks_and_subagents(
     )
     assert single is fake_models["openai:fallback-fake"]
 
-    # Verify build_hermes_agent unwraps RunnableWithFallbacks cleanly via ModelFallbackMiddleware
+    # Verify build_luban_agent unwraps RunnableWithFallbacks cleanly via ModelFallbackMiddleware
     class _FailingPrimary(ScriptedFakeChatModel):
         def _next_message(self, messages: list[Any]) -> AIMessage:
             raise RuntimeError("upstream 503")
@@ -510,8 +510,8 @@ def test_agent_models_fallbacks_and_subagents(
 
         async def _run_fallback() -> dict[str, Any]:
             async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-                bundle = build_hermes_agent(
-                    HermesConfig(),
+                bundle = build_luban_agent(
+                    LubanConfig(),
                     paths,
                     workspace_dir=ws,
                     checkpointer=checkpointer,
@@ -530,7 +530,7 @@ def test_agent_models_fallbacks_and_subagents(
     assert fb_res["messages"][-1].content == "Recovered via fallback!"
 
     # Verify build_default_subagents isolated & fork modes
-    cfg_web = HermesConfig()
+    cfg_web = LubanConfig()
     cfg_web.toolsets.enabled = ["learning", "web"]
     store = CuratedMemoryStore(paths.memories_dir)
     sm = SkillManager(paths.skills_dir)
@@ -552,21 +552,21 @@ def test_agent_models_fallbacks_and_subagents(
     finally:
         archive.close()
 
-    # Verify disabled_skills and extra_dirs wiring in build_hermes_agent
+    # Verify disabled_skills and extra_dirs wiring in build_luban_agent
     extra_dir = tmp_path / "extra-skills"
     (extra_dir / "custom-extra").mkdir(parents=True)
     (extra_dir / "custom-extra" / "SKILL.md").write_text(
         "---\nname: custom-extra\ndescription: Extra skill\n---\n\nExtra body\n",
         encoding="utf-8",
     )
-    skills_cfg = HermesConfig(
+    skills_cfg = LubanConfig(
         skills=SkillsConfig(extra_dirs=[str(extra_dir)], disabled=["skill-creator"])
     )
     skills_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Checked skills.")])
 
     async def _run_skills_cfg() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            bundle = build_hermes_agent(
+            bundle = build_luban_agent(
                 skills_cfg,
                 paths,
                 workspace_dir=ws,
@@ -629,8 +629,8 @@ def test_e2e_general_purpose_subagent_enforces_deny_dangerous(tmp_path: Path) ->
 
     async def _run() -> dict[str, Any]:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            bundle = build_hermes_agent(
-                HermesConfig(security=SecurityConfig(approval_mode="deny_dangerous")),
+            bundle = build_luban_agent(
+                LubanConfig(security=SecurityConfig(approval_mode="deny_dangerous")),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
@@ -659,7 +659,7 @@ def test_e2e_general_purpose_subagent_enforces_deny_dangerous(tmp_path: Path) ->
     parent_tool_msgs = [m for m in res["messages"] if isinstance(m, ToolMessage)]
     assert "denied" in str(parent_tool_msgs[0].content).lower()
 
-    # Also confirm general-purpose subagent respects read_only_backend=True (via build_hermes_agent + isolated toolset)
+    # Also confirm general-purpose subagent respects read_only_backend=True (via build_luban_agent + isolated toolset)
     ro_parent_llm = ScriptedFakeChatModel(
         responses=[
             AIMessage(
@@ -682,8 +682,8 @@ def test_e2e_general_purpose_subagent_enforces_deny_dangerous(tmp_path: Path) ->
 
     async def _run_ro_gp() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            ro_bundle = build_hermes_agent(
-                HermesConfig(),
+            ro_bundle = build_luban_agent(
+                LubanConfig(),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
@@ -721,7 +721,7 @@ def test_e2e_general_purpose_subagent_enforces_deny_dangerous(tmp_path: Path) ->
             AIMessage(content="Done."),
         ]
     )
-    ro_backend, ro_perms = build_hermes_backend(ws, paths, read_only=True)
+    ro_backend, ro_perms = build_luban_backend(ws, paths, read_only=True)
     gp_ro_spec = build_general_purpose_subagent(
         model=gp_ro_llm,
         backend=ro_backend,
@@ -758,7 +758,7 @@ def test_e2e_subagent_read_only_researcher_without_backend_and_fork_worker_polic
 
     try:
         ctx = ToolContext(
-            config=HermesConfig(),
+            config=LubanConfig(),
             memory_store=store,
             skill_manager=sm,
             session_archive=archive,
@@ -869,7 +869,7 @@ def test_e2e_subagent_read_only_researcher_without_backend_and_fork_worker_polic
                 AIMessage(content="Done."),
             ]
         )
-        rw_backend, _ = build_hermes_backend(ws, paths, read_only=False)
+        rw_backend, _ = build_luban_backend(ws, paths, read_only=False)
         fork_subs = build_default_subagents(
             ctx,
             model=fork_llm,
@@ -901,7 +901,7 @@ def test_e2e_session_search_excludes_active_thread_and_wires_auto_compact_thresh
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    # 1. session_search called via build_hermes_agent (ctx.current_thread_id=None)
+    # 1. session_search called via build_luban_agent (ctx.current_thread_id=None)
     #    dynamically resolves RunnableConfig thread_id for exclude_current_thread=True.
     search_llm = ScriptedFakeChatModel(
         responses=[
@@ -923,8 +923,8 @@ def test_e2e_session_search_excludes_active_thread_and_wires_auto_compact_thresh
 
     async def _run_search() -> list[ToolMessage]:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            bundle = build_hermes_agent(
-                HermesConfig(),
+            bundle = build_luban_agent(
+                LubanConfig(),
                 paths,
                 workspace_dir=ws,
                 checkpointer=checkpointer,
@@ -964,9 +964,9 @@ def test_e2e_session_search_excludes_active_thread_and_wires_auto_compact_thresh
                 AIMessage(content="Turn 2 ack."),
             ],
         )
-        cfg = HermesConfig(context=ContextConfig(auto_compact_threshold=threshold))
+        cfg = LubanConfig(context=ContextConfig(auto_compact_threshold=threshold))
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
-            bundle = build_hermes_agent(
+            bundle = build_luban_agent(
                 cfg,
                 paths,
                 workspace_dir=ws,

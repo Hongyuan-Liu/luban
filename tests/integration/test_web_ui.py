@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
-from luban.config import HermesConfig, resolve_paths
+from luban.config import LubanConfig, resolve_paths
 from luban.runtime import AgentSessionRuntime
 from luban.storage import SessionArchive, open_checkpointer
 from luban.web import create_web_app
@@ -55,7 +55,7 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             archive = SessionArchive(paths.archive_db)
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -433,7 +433,7 @@ def test_web_chat_sse_done_telemetry(tmp_path: Path) -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             archive = SessionArchive(paths.archive_db)
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -483,7 +483,7 @@ def test_web_chat_review_sse_emits_single_done_event(tmp_path: Path) -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             archive = SessionArchive(paths.archive_db)
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -513,6 +513,98 @@ def test_web_chat_review_sse_emits_single_done_event(tmp_path: Path) -> None:
                         done_frames.append(json.loads(data_line.removeprefix("data:").strip()))
                 assert len(done_frames) == 1
                 assert "Review summary: LGTM." in str(done_frames[0].get("text", ""))
+            finally:
+                runtime.close()
+                archive.close()
+
+    asyncio.run(_run())
+
+
+def test_web_workspaces_crud_browse_and_thread_binding(tmp_path: Path) -> None:
+    """Verify /v1/workspaces CRUD, /v1/fs/browse, runtime hot-switch, and thread workspace_dir."""
+
+    async def _run() -> None:
+        paths = resolve_paths(base_dir=tmp_path / "home")
+        paths.ensure_dirs()
+        ws_a = tmp_path / "proj_alpha"
+        ws_b = tmp_path / "proj_beta"
+        ws_a.mkdir()
+        ws_b.mkdir()
+        (ws_a / "sub_one").mkdir()
+        (ws_a / ".hidden_dir").mkdir()
+        (ws_b / "hello.txt").write_text("beta", encoding="utf-8")
+
+        fake_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Hello from beta.")])
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            archive = SessionArchive(paths.archive_db)
+            runtime = AgentSessionRuntime(
+                LubanConfig(),
+                paths,
+                ws_a,
+                checkpointer,
+                model_override=fake_llm,
+                session_archive=archive,
+                source="web",
+                approval_mode_override="deny_dangerous",
+            )
+            try:
+                app = create_web_app(runtime, archive)
+                client = TestClient(app)
+
+                # 1. Initial workspaces list includes ws_a as active
+                r = client.get("/v1/workspaces")
+                assert r.status_code == 200
+                data = r.json()
+                assert data["active"] == str(ws_a.resolve())
+                assert any(
+                    w["path"] == str(ws_a.resolve()) and w["is_active"] for w in data["workspaces"]
+                )
+
+                # 2. Local directory browser lists visible subdirs and rejects invalid paths
+                browse_ok = client.get("/v1/fs/browse", params={"path": str(ws_a)})
+                assert browse_ok.status_code == 200
+                names = [e["name"] for e in browse_ok.json()["entries"]]
+                assert names == ["sub_one"]
+
+                browse_bad = client.get("/v1/fs/browse", params={"path": str(tmp_path / "nope")})
+                assert browse_bad.status_code == 400
+
+                # 3. POST /v1/workspaces adds and activates ws_b
+                added = client.post("/v1/workspaces", json={"path": str(ws_b), "activate": True})
+                assert added.status_code == 200
+                assert added.json()["active"] == str(ws_b.resolve())
+                assert runtime.workspace_dir.resolve() == ws_b.resolve()
+
+                # 4. Chat turn in ws_b persists workspace_dir on the archived thread
+                chat_res = client.post(
+                    "/v1/chat",
+                    json={
+                        "chat_id": "web-beta-1",
+                        "text": "hi beta",
+                        "stream": False,
+                        "workspace_dir": str(ws_b),
+                    },
+                )
+                assert chat_res.status_code == 200
+                threads_res = client.get("/v1/threads")
+                assert threads_res.status_code == 200
+                beta_thread = next(
+                    t for t in threads_res.json()["threads"] if t["thread_id"] == "web-beta-1"
+                )
+                assert beta_thread["workspace_dir"] == str(ws_b.resolve())
+
+                # 5. PUT /v1/workspaces/active switches back to ws_a
+                switched = client.put("/v1/workspaces/active", json={"path": str(ws_a)})
+                assert switched.status_code == 200
+                assert switched.json()["active"] == str(ws_a.resolve())
+                assert runtime.workspace_dir.resolve() == ws_a.resolve()
+
+                # 6. DELETE /v1/workspaces removes ws_b without touching files on disk
+                deleted = client.delete("/v1/workspaces", params={"path": str(ws_b)})
+                assert deleted.status_code == 200
+                assert deleted.json()["removed"] is True
+                assert all(w["path"] != str(ws_b.resolve()) for w in deleted.json()["workspaces"])
+                assert (ws_b / "hello.txt").is_file()
             finally:
                 runtime.close()
                 archive.close()

@@ -20,7 +20,7 @@ from luban.tools import build_default_registry
 
 @click.group("tools")
 def tools_group() -> None:
-    """Inspect available Hermes tools and toolsets."""
+    """Inspect available Luban tools and toolsets."""
 
 
 @tools_group.command("list")
@@ -117,7 +117,7 @@ def skills_install(
     except (ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    click.echo(f"技能包：{report.pack_name}（卸载整包：dhermes skills remove {report.pack_name}）")
+    click.echo(f"技能包：{report.pack_name}（卸载整包：luban skills remove {report.pack_name}）")
     if report.installed:
         click.echo(f"已安装 ({len(report.installed)}): {', '.join(report.installed)}")
     if report.updated:
@@ -139,7 +139,7 @@ def skills_packs(ctx: click.Context) -> None:
     paths = get_cli_context(ctx).paths
     packs = list_installed_packs(paths.skills_dir)
     if not packs:
-        click.echo("暂无通过 `dhermes skills install` 安装的技能包。")
+        click.echo("暂无通过 `luban skills install` 安装的技能包。")
         return
     for pack in packs:
         skills = pack.get("skills") or []

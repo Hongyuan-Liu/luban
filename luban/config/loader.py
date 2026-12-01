@@ -13,8 +13,8 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel
 
-from luban.config.paths import HermesPaths
-from luban.config.schema import HermesConfig
+from luban.config.paths import LubanPaths
+from luban.config.schema import LubanConfig
 
 _SECRET_KEY_TOKENS = ("api_key", "secret", "token", "password")
 
@@ -42,21 +42,21 @@ def _validate_non_secret_key(dotted_key: str) -> list[str]:
     return parts
 
 
-def load_config(paths: HermesPaths) -> HermesConfig:
-    """Load `config.yaml` into a validated `HermesConfig`, returning defaults if missing."""
+def load_config(paths: LubanPaths) -> LubanConfig:
+    """Load `config.yaml` into a validated `LubanConfig`, returning defaults if missing."""
     if not paths.config_file.exists():
-        return HermesConfig()
+        return LubanConfig()
     raw = paths.config_file.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
     if data is None:
-        return HermesConfig()
+        return LubanConfig()
     if not isinstance(data, dict):
         raise TypeError(f"Expected YAML mapping in {paths.config_file}, got {type(data).__name__}.")
-    return HermesConfig.model_validate(data)
+    return LubanConfig.model_validate(data)
 
 
-def save_config(paths: HermesPaths, config: HermesConfig) -> None:
-    """Atomically write `HermesConfig` to `paths.config_file`."""
+def save_config(paths: LubanPaths, config: LubanConfig) -> None:
+    """Atomically write `LubanConfig` to `paths.config_file`."""
     paths.config_file.parent.mkdir(parents=True, exist_ok=True)
     rendered = yaml.safe_dump(
         config.model_dump(mode="json"),
@@ -87,7 +87,7 @@ def save_config(paths: HermesPaths, config: HermesConfig) -> None:
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
 
-def load_env_secrets(paths: HermesPaths) -> dict[str, str]:
+def load_env_secrets(paths: LubanPaths) -> dict[str, str]:
     """Load secret key/value pairs from the profile `.env` file without mutating `os.environ`."""
     if not paths.env_file.is_file():
         return {}
@@ -95,7 +95,7 @@ def load_env_secrets(paths: HermesPaths) -> dict[str, str]:
     return {key: val for key, val in raw.items() if val is not None}
 
 
-def set_env_secret(paths: HermesPaths, env_var: str, secret_value: str) -> None:
+def set_env_secret(paths: LubanPaths, env_var: str, secret_value: str) -> None:
     """Atomically upsert `env_var=secret_value` in `paths.env_file` with `0600` permissions."""
     cleaned_key = env_var.strip()
     if not _ENV_KEY_RE.match(cleaned_key):
@@ -149,8 +149,8 @@ def set_env_secret(paths: HermesPaths, env_var: str, secret_value: str) -> None:
     os.environ[cleaned_key] = secret_value
 
 
-def get_config_value(config: HermesConfig, dotted_key: str) -> Any:
-    """Resolve a dotted key path from `HermesConfig`."""
+def get_config_value(config: LubanConfig, dotted_key: str) -> Any:
+    """Resolve a dotted key path from `LubanConfig`."""
     if not dotted_key:
         raise KeyError("Config key must not be empty.")
     current: Any = config
@@ -169,7 +169,7 @@ def get_config_value(config: HermesConfig, dotted_key: str) -> Any:
     return current
 
 
-def set_config_value(paths: HermesPaths, dotted_key: str, value: Any) -> HermesConfig:
+def set_config_value(paths: LubanPaths, dotted_key: str, value: Any) -> LubanConfig:
     """Update a dotted config key in `config.yaml`, rejecting raw secrets."""
     parts = _validate_non_secret_key(dotted_key)
     config = load_config(paths)
@@ -199,7 +199,7 @@ def set_config_value(paths: HermesPaths, dotted_key: str, value: Any) -> HermesC
         target_dict = child
     target_dict[leaf] = value
 
-    updated = HermesConfig.model_validate(data)
+    updated = LubanConfig.model_validate(data)
     save_config(paths, updated)
     return updated
 

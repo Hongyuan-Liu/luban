@@ -8,8 +8,8 @@ from dataclasses import dataclass
 import click
 
 from luban.config import (
-    HermesConfig,
-    HermesPaths,
+    LubanConfig,
+    LubanPaths,
     load_env_secrets,
     resolve_paths,
 )
@@ -20,7 +20,7 @@ from luban.tools import open_mcp_tools
 class CliContext:
     """Resolved filesystem paths for CLI invocations."""
 
-    paths: HermesPaths
+    paths: LubanPaths
 
 
 def get_cli_context(ctx: click.Context) -> CliContext:
@@ -31,7 +31,7 @@ def get_cli_context(ctx: click.Context) -> CliContext:
     return CliContext(paths=resolve_paths())
 
 
-def apply_env_secrets(paths: HermesPaths) -> dict[str, str]:
+def apply_env_secrets(paths: LubanPaths) -> dict[str, str]:
     """Load `.env` secrets into `os.environ` only for currently unset keys."""
     secrets = load_env_secrets(paths)
     for key, value in secrets.items():
@@ -40,7 +40,7 @@ def apply_env_secrets(paths: HermesPaths) -> dict[str, str]:
     return secrets
 
 
-def with_model_override(config: HermesConfig, model_spec: str | None) -> HermesConfig:
+def with_model_override(config: LubanConfig, model_spec: str | None) -> LubanConfig:
     """Return `config` with `model.primary` replaced when `model_spec` is provided."""
     if not model_spec or not model_spec.strip():
         return config

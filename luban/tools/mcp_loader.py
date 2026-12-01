@@ -10,7 +10,7 @@ from typing import Any, Self
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from luban.config import HermesConfig, MCPServerConfig
+from luban.config import LubanConfig, MCPServerConfig
 
 
 def build_mcp_connections(servers: Mapping[str, MCPServerConfig]) -> dict[str, dict[str, Any]]:
@@ -84,7 +84,7 @@ class MCPLoader:
 
 @asynccontextmanager
 async def open_mcp_tools(
-    config: HermesConfig,
+    config: LubanConfig,
     *,
     loader_cls: Callable[[dict[str, MCPServerConfig]], Any] = MCPLoader,
 ) -> AsyncIterator[list[BaseTool]]:

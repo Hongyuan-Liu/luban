@@ -1,4 +1,4 @@
-"""Filesystem path resolution for DeepAgents-Hermes."""
+"""Filesystem path resolution for Luban."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ DEFAULT_HOME_DIR = Path.home() / ".luban"
 
 
 @dataclass(frozen=True, slots=True)
-class HermesPaths:
-    """Resolved filesystem locations for DeepAgents-Hermes."""
+class LubanPaths:
+    """Resolved filesystem locations for Luban."""
 
     home: Path
     config_file: Path
@@ -30,8 +30,8 @@ class HermesPaths:
     logs_dir: Path
 
     @classmethod
-    def from_home(cls, home: Path) -> HermesPaths:
-        """Build a `HermesPaths` instance rooted at `home`."""
+    def from_home(cls, home: Path) -> LubanPaths:
+        """Build a `LubanPaths` instance rooted at `home`."""
         memories_dir = home / "memories"
         state_dir = home / "state"
         return cls(
@@ -71,6 +71,6 @@ def _resolve_base_dir(base_dir: Path | None = None) -> Path:
     return DEFAULT_HOME_DIR
 
 
-def resolve_paths(base_dir: Path | None = None) -> HermesPaths:
-    """Resolve `HermesPaths` for the active home directory."""
-    return HermesPaths.from_home(_resolve_base_dir(base_dir))
+def resolve_paths(base_dir: Path | None = None) -> LubanPaths:
+    """Resolve `LubanPaths` for the active home directory."""
+    return LubanPaths.from_home(_resolve_base_dir(base_dir))

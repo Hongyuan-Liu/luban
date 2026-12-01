@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     model TEXT NOT NULL DEFAULT '',
     parent_session_id TEXT REFERENCES sessions(session_id),
     title TEXT NOT NULL DEFAULT '',
+    workspace_dir TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL,
     ended_at TEXT,
     end_reason TEXT,
@@ -106,6 +107,7 @@ SELECT
     s.model,
     s.parent_session_id,
     s.title,
+    s.workspace_dir,
     s.started_at,
     s.ended_at,
     s.end_reason,
@@ -156,6 +158,7 @@ class ArchivedSession:
     cache_read_tokens: int
     tool_calls: int
     message_count: int = 0
+    workspace_dir: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +243,7 @@ def row_to_session(row: sqlite3.Row) -> ArchivedSession:
         cache_read_tokens=int(row["cache_read_tokens"]),
         tool_calls=int(row["tool_calls"]),
         message_count=int(row["message_count"]),
+        workspace_dir=str(row["workspace_dir"]) if "workspace_dir" in set(row.keys()) else "",
     )
 
 
