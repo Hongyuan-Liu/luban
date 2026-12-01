@@ -561,12 +561,12 @@ def test_tui_persistent_toolbar_streaming_and_queue_preview(tmp_path: Path) -> N
     assert "排队(1)" in tb_idle_q
     assert "顺便把单测补齐" in tb_idle_q
 
-    # Busy + active tool shows spinner, tool name, queue, and Ctrl+C hint
+    # Busy + active tool shows spinner, tool name, queue, and Esc hint
     tui.start_turn()
     tui.on_tool_start("c1", "execute", {"command": "pytest -q"})
     tb_busy = tui._render_toolbar().value
     assert "execute" in tb_busy
-    assert "Ctrl+C 取消" in tb_busy
+    assert "Esc 取消" in tb_busy
     assert "排队(1)" in tb_busy
 
     # Incremental Markdown flush: complete paragraph flushes, unclosed fence waits

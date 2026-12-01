@@ -333,6 +333,30 @@ class TerminalUI:
                 self._on_cancel_turn()
                 event.app.invalidate()
 
+        @kb.add(
+            "escape",
+            filter=Condition(lambda: self._session.default_buffer.complete_state is not None),
+            eager=False,
+        )
+        def _close_completion_on_escape(event: Any) -> None:
+            event.app.current_buffer.cancel_completion()
+
+        @kb.add(
+            "escape",
+            filter=Condition(
+                lambda: (
+                    self._busy
+                    and self._on_cancel_turn is not None
+                    and self._session.default_buffer.complete_state is None
+                )
+            ),
+            eager=False,
+        )
+        def _cancel_active_turn_on_escape(event: Any) -> None:
+            if self._on_cancel_turn is not None:
+                self._on_cancel_turn()
+                event.app.invalidate()
+
         self._session: PromptSession[str] = PromptSession(
             history=FileHistory(str(history_file)),
             completer=LubanSlashCompleter(get_skills, workspace_dir=workspace_dir),
@@ -418,7 +442,7 @@ class TerminalUI:
                 f" <bottom-toolbar.dim>(↑编辑)</bottom-toolbar.dim>"
             )
         if self._busy:
-            activity_parts.append("<bottom-toolbar.dim>Ctrl+C 取消</bottom-toolbar.dim>")
+            activity_parts.append("<bottom-toolbar.dim>Esc 取消</bottom-toolbar.dim>")
 
         top_line = " " + "  │  ".join(activity_parts) + " "
         return HTML(f"{top_line}\n{base_line}")
@@ -448,7 +472,7 @@ class TerminalUI:
         def _placeholder() -> HTML:
             if self._busy:
                 return HTML(
-                    "<prompt-placeholder>任务执行中，可继续输入排队下一条（空行 ↑ 编辑队尾 · Ctrl+C 取消）</prompt-placeholder>"
+                    "<prompt-placeholder>任务执行中，可继续输入排队下一条（空行 ↑ 编辑队尾 · Esc 取消）</prompt-placeholder>"
                 )
             return HTML(
                 "<prompt-placeholder>输入消息，或 / 命令 · @ 引用文件 · ! 执行 Shell</prompt-placeholder>"
