@@ -23,6 +23,12 @@ from luban.config import (
     save_config,
     set_env_secret,
 )
+from luban.config.providers import (
+    ProviderProtocol,
+    ProviderStore,
+    fetch_remote_models,
+    split_model_spec,
+)
 from luban.memory import ENTRY_DELIMITER
 from luban.runtime import AgentSessionRuntime
 from luban.runtime.input_expander import list_workspace_paths
@@ -34,13 +40,7 @@ from luban.skills import (
 )
 from luban.storage import SessionArchive
 from luban.tools.mcp_loader import MCPLoader, build_mcp_connections
-from luban.web.providers import (
-    ProviderProtocol,
-    ProviderStore,
-    fetch_remote_models,
-    split_model_spec,
-)
-from luban.web.workspaces import WorkspaceStore, browse_directory
+from luban.web.routes import build_sessions_router, build_workspaces_router
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -216,19 +216,6 @@ class ProviderActivateRequest(BaseModel):
     reasoning_effort: str | None = None
 
 
-class WorkspaceAddRequest(BaseModel):
-    """Payload for `POST /v1/workspaces`."""
-
-    path: str = Field(min_length=1)
-    activate: bool = True
-
-
-class WorkspaceActivateRequest(BaseModel):
-    """Payload for `PUT /v1/workspaces/active`."""
-
-    path: str = Field(min_length=1)
-
-
 def _read_memory_file(path: Path) -> list[str]:
     if not path.is_file():
         return []
@@ -344,7 +331,7 @@ def _mcp_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
         dumped["env"] = _redact_mcp_mapping(dumped.get("env") or {})
         dumped["headers"] = _redact_mcp_mapping(dumped.get("headers") or {})
         servers.append({"name": name, **dumped})
-    loaded_tools = [getattr(t, "name", str(t)) for t in runtime._extra_tools]
+    loaded_tools = [getattr(t, "name", str(t)) for t in runtime.extra_tools]
     enabled_set = set(cfg.toolsets.enabled)
     return {
         "mcp_toolset_enabled": ("mcp" in enabled_set or "full" in enabled_set),
@@ -464,8 +451,8 @@ def mount_web_ui(
     def _get_provider_store() -> ProviderStore:
         return ProviderStore(runtime.paths.home / "providers.json")
 
-    def _get_workspace_store() -> WorkspaceStore:
-        return WorkspaceStore(runtime.paths.home / "workspaces.json")
+    app.include_router(build_workspaces_router(runtime, auth_dep=auth_dep))
+    app.include_router(build_sessions_router(archive, auth_dep=auth_dep))
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def web_index() -> HTMLResponse:
@@ -1004,121 +991,6 @@ def mount_web_ui(
                 detail=res.error or "Failed to delete skill.",
             )
         return {"name": res.name, "message": res.message}
-
-    @app.get("/v1/sessions/search", dependencies=auth_dep)
-    async def search_sessions(
-        q: str = Query(default="", max_length=500),
-        limit: int = Query(default=15, ge=1, le=50),
-    ) -> dict[str, Any]:
-        query = q.strip()
-        if not query:
-            sessions = archive.browse_sessions(limit=limit, include_cron=False)
-            return {"mode": "browse", "sessions": [asdict(item) for item in sessions]}
-        hits = archive.search_discover(query, limit=limit, window=3)
-        formatted_hits: list[dict[str, Any]] = []
-        for hit in hits:
-            anchor_msg = next(
-                (m for m in hit.anchor_messages if m.id == hit.matched_message_id),
-                hit.anchor_messages[0] if hit.anchor_messages else None,
-            )
-            snippet = anchor_msg.content[:240] if anchor_msg is not None else ""
-            formatted_hits.append(
-                {
-                    "session_id": hit.session_id,
-                    "thread_id": hit.thread_id,
-                    "source": hit.source,
-                    "title": hit.title,
-                    "snippet": snippet,
-                    "matched_message_id": hit.matched_message_id,
-                    "anchor_messages": [asdict(m) for m in hit.anchor_messages],
-                }
-            )
-        return {
-            "mode": "discover",
-            "query": query,
-            "hits": formatted_hits,
-        }
-
-    @app.get("/v1/sessions/{session_id}", dependencies=auth_dep)
-    async def session_transcript(session_id: str) -> dict[str, Any]:
-        result = archive.get_session_transcript(session_id)
-        if result is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Session '{session_id}' not found.",
-            )
-        session, messages = result
-        return {
-            "session": asdict(session),
-            "messages": [asdict(m) for m in messages],
-        }
-
-    @app.get("/v1/workspaces", dependencies=auth_dep)
-    async def list_workspaces() -> dict[str, Any]:
-        store = _get_workspace_store()
-        active = str(runtime.workspace_dir.resolve())
-        return {
-            "active": active,
-            "workspaces": store.list_workspaces(runtime.workspace_dir),
-        }
-
-    @app.post("/v1/workspaces", dependencies=auth_dep)
-    async def add_workspace(req: WorkspaceAddRequest) -> dict[str, Any]:
-        store = _get_workspace_store()
-        try:
-            entry = store.add_workspace(req.path)
-            if req.activate:
-                runtime.set_workspace(entry["path"])
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
-        active = str(runtime.workspace_dir.resolve())
-        return {
-            "active": active,
-            "workspace": entry,
-            "workspaces": store.list_workspaces(runtime.workspace_dir),
-        }
-
-    @app.put("/v1/workspaces/active", dependencies=auth_dep)
-    async def activate_workspace(req: WorkspaceActivateRequest) -> dict[str, Any]:
-        store = _get_workspace_store()
-        try:
-            entry = store.add_workspace(req.path)
-            runtime.set_workspace(entry["path"])
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
-        active = str(runtime.workspace_dir.resolve())
-        return {
-            "active": active,
-            "workspace": entry,
-            "workspaces": store.list_workspaces(runtime.workspace_dir),
-        }
-
-    @app.delete("/v1/workspaces", dependencies=auth_dep)
-    async def remove_workspace(path: str = Query(min_length=1)) -> dict[str, Any]:
-        store = _get_workspace_store()
-        removed = store.remove_workspace(path)
-        active = str(runtime.workspace_dir.resolve())
-        return {
-            "removed": removed,
-            "active": active,
-            "workspaces": store.list_workspaces(runtime.workspace_dir),
-        }
-
-    @app.get("/v1/fs/browse", dependencies=auth_dep)
-    async def fs_browse(path: str | None = Query(default=None)) -> dict[str, Any]:
-        try:
-            return browse_directory(path)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
 
 
 __all__ = ["mount_web_ui"]

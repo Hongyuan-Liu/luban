@@ -31,6 +31,7 @@ from luban.runtime import (
 from luban.runtime.input_expander import expand_at_references
 from luban.storage import SessionArchive, open_checkpointer
 from luban.tools import MCPLoader, open_mcp_tools
+from luban.utils import atomic_write_text
 from luban.web.web_ui import mount_web_ui
 
 
@@ -80,10 +81,11 @@ class WebSessionManager:
         return {str(k): str(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
 
     def _save_routes(self) -> None:
-        self._routes_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._routes_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._routes, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self._routes_file)
+        atomic_write_text(
+            self._routes_file,
+            json.dumps(self._routes, indent=2, sort_keys=True),
+            prefix=".routes-",
+        )
 
     def resolve_thread_id(self, chat_id: str) -> str:
         tid = self._routes.get(chat_id)

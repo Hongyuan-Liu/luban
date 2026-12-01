@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from luban.utils import atomic_write_text
 
 
 @dataclass(slots=True)
@@ -68,22 +68,9 @@ class WorkspaceStore:
         return entries
 
     def _save_entries(self, entries: list[WorkspaceEntry]) -> None:
-        self.file_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"workspaces": [asdict(entry) for entry in entries]}
         content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(self.file_path.parent), prefix=".workspaces-", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(content)
-            os.replace(tmp_name, self.file_path)
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+        atomic_write_text(self.file_path, content, prefix=".workspaces-")
 
     def list_workspaces(self, active_workspace: Path) -> list[dict[str, Any]]:
         """Return all registered workspaces, ensuring ``active_workspace`` is always included."""

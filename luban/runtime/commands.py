@@ -357,7 +357,7 @@ async def _cmd_status(
     approval_mode = (
         bundle.approval_policy.approval_mode if bundle is not None else cfg.security.approval_mode
     )
-    extra_tools = getattr(runtime, "_extra_tools", ())
+    extra_tools = getattr(runtime, "extra_tools", ())
     skills_count = len(runtime.discover_skills())
     lines = [
         f"Luban 版本：{pkg_ver}",

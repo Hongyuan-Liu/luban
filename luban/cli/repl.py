@@ -22,7 +22,7 @@ from luban.cli.input_expander import (
     run_local_shell,
 )
 from luban.cli.tui import TerminalUI
-from luban.config import LubanConfig, LubanPaths, save_config
+from luban.config import LubanConfig, LubanPaths, ProviderStore, save_config
 from luban.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
@@ -38,7 +38,6 @@ from luban.runtime import (
 from luban.runtime.commands import list_resumable_sessions
 from luban.storage import open_checkpointer
 from luban.tools import MCPLoader
-from luban.web.providers import ProviderStore
 
 _APPROVAL_OPTIONS_LINE = "Options: [y] allow / [s] session / [a] permanent / [n] deny / [e] edit"
 _EXIT_COMMANDS = frozenset({"/exit", "/quit"})

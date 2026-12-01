@@ -504,31 +504,35 @@ class TerminalUI:
             )
         )
 
-    async def select_approval_mode(self, *, current_mode: str) -> str | None:
-        """Open an inline arrow-key picker for Shell approval mode."""
-        selected_idx = _MODE_ORDER.index(current_mode) if current_mode in _MODE_ORDER else 0
+    async def _run_inline_picker(
+        self,
+        *,
+        title: str,
+        hint: str,
+        rows: list[tuple[str, str, Any]],
+        initial_index: int = 0,
+    ) -> Any | None:
+        """Render a reusable inline arrow-key picker returning the chosen row's value."""
+        if not rows:
+            return None
+        selected_idx = max(0, min(initial_index, len(rows) - 1))
 
         def _render_picker() -> StyleAndTextTuples:
             fragments: StyleAndTextTuples = [
-                ("class:picker-title", "  🛡 切换 Shell 安全策略  "),
-                (
-                    "class:picker-hint",
-                    "(↑/↓ 选择 · Enter 生效 · Esc/q 取消 · 输入框按 Shift+Tab 亦可快切)\n\n",
-                ),
+                ("class:picker-title", f"  {title}  "),
+                ("class:picker-hint", f"({hint})\n\n"),
             ]
-            for idx, mode_key in enumerate(_MODE_ORDER):
-                label, desc, _ = _MODE_META[mode_key]
+            for idx, (label, meta, _) in enumerate(rows):
                 is_sel = idx == selected_idx
                 prefix = "  ❯ " if is_sel else "    "
-                cur_tag = " (当前)" if mode_key == current_mode else ""
-                primary = f"{prefix}{label}{cur_tag}"
-                meta = f"  [{mode_key} · {desc}]\n"
+                primary = f"{prefix}{label}"
+                meta_line = f"  {meta}\n"
                 if is_sel:
                     fragments.append(("class:picker-selected", primary))
-                    fragments.append(("class:picker-selected-meta", meta))
+                    fragments.append(("class:picker-selected-meta", meta_line))
                 else:
                     fragments.append(("class:picker-item", primary))
-                    fragments.append(("class:picker-meta", meta))
+                    fragments.append(("class:picker-meta", meta_line))
             return fragments
 
         kb = KeyBindings()
@@ -538,18 +542,18 @@ class TerminalUI:
         def _up(event: Any) -> None:
             nonlocal selected_idx
             del event
-            selected_idx = (selected_idx - 1) % len(_MODE_ORDER)
+            selected_idx = (selected_idx - 1) % len(rows)
 
         @kb.add("down")
         @kb.add("j")
         def _down(event: Any) -> None:
             nonlocal selected_idx
             del event
-            selected_idx = (selected_idx + 1) % len(_MODE_ORDER)
+            selected_idx = (selected_idx + 1) % len(rows)
 
         @kb.add("enter")
         def _confirm(event: Any) -> None:
-            event.app.exit(result=_MODE_ORDER[selected_idx])
+            event.app.exit(result=rows[selected_idx][2])
 
         @kb.add("escape")
         @kb.add("q")
@@ -570,6 +574,24 @@ class TerminalUI:
             erase_when_done=True,
         )
         return await app.run_async()
+
+    async def select_approval_mode(self, *, current_mode: str) -> str | None:
+        """Open an inline arrow-key picker for Shell approval mode."""
+        initial = _MODE_ORDER.index(current_mode) if current_mode in _MODE_ORDER else 0
+        rows = [
+            (
+                f"{_MODE_META[key][0]}{' (当前)' if key == current_mode else ''}",
+                f"[{key} · {_MODE_META[key][1]}]",
+                key,
+            )
+            for key in _MODE_ORDER
+        ]
+        return await self._run_inline_picker(
+            title="🛡 切换 Shell 安全策略",
+            hint="↑/↓ 选择 · Enter 生效 · Esc/q 取消 · 输入框按 Shift+Tab 亦可快切",
+            rows=rows,
+            initial_index=initial,
+        )
 
     async def select_model(
         self,
@@ -580,72 +602,21 @@ class TerminalUI:
         """Open an inline arrow-key model picker and return the chosen provider+model dict."""
         if not items:
             return None
-
-        selected_idx = 0
-        for idx, item in enumerate(items):
-            if item["spec"] == current_spec:
-                selected_idx = idx
-                break
-
-        def _render_picker() -> StyleAndTextTuples:
-            fragments: StyleAndTextTuples = [
-                ("class:picker-title", "  ✦ 选择模型  "),
-                ("class:picker-hint", "(↑/↓ 选择 · Enter 热切换 · Esc/q 取消)\n\n"),
-            ]
-            for idx, item in enumerate(items):
-                is_sel = idx == selected_idx
-                prefix = "  ❯ " if is_sel else "    "
-                cur_tag = " (当前)" if item["spec"] == current_spec else ""
-                key_tag = "✓ 密钥就绪" if item["ready"] else "未配密钥"
-                primary = f"{prefix}{item['model_id']}{cur_tag}"
-                meta = f"  [{item['provider_name']} · {item['protocol']} · {key_tag}]\n"
-                if is_sel:
-                    fragments.append(("class:picker-selected", primary))
-                    fragments.append(("class:picker-selected-meta", meta))
-                else:
-                    fragments.append(("class:picker-item", primary))
-                    fragments.append(("class:picker-meta", meta))
-            return fragments
-
-        kb = KeyBindings()
-
-        @kb.add("up")
-        @kb.add("k")
-        def _up(event: Any) -> None:
-            nonlocal selected_idx
-            del event
-            selected_idx = (selected_idx - 1) % len(items)
-
-        @kb.add("down")
-        @kb.add("j")
-        def _down(event: Any) -> None:
-            nonlocal selected_idx
-            del event
-            selected_idx = (selected_idx + 1) % len(items)
-
-        @kb.add("enter")
-        def _confirm(event: Any) -> None:
-            event.app.exit(result=items[selected_idx])
-
-        @kb.add("escape")
-        @kb.add("q")
-        @kb.add("c-c")
-        @kb.add("c-d")
-        def _cancel(event: Any) -> None:
-            event.app.exit(result=None)
-
-        body = Window(
-            content=FormattedTextControl(_render_picker),
-            dont_extend_height=True,
+        initial = next((i for i, it in enumerate(items) if it["spec"] == current_spec), 0)
+        rows = [
+            (
+                f"{it['model_id']}{' (当前)' if it['spec'] == current_spec else ''}",
+                f"[{it['provider_name']} · {it['protocol']} · {'✓ 密钥就绪' if it['ready'] else '未配密钥'}]",
+                it,
+            )
+            for it in items
+        ]
+        return await self._run_inline_picker(
+            title="✦ 选择模型",
+            hint="↑/↓ 选择 · Enter 热切换 · Esc/q 取消",
+            rows=rows,
+            initial_index=initial,
         )
-        app: Application[Any] = Application(
-            layout=Layout(HSplit([body])),
-            key_bindings=kb,
-            style=_PROMPT_STYLE,
-            full_screen=False,
-            erase_when_done=True,
-        )
-        return await app.run_async()
 
     def print_goodbye(self, thread_id: str | None = None) -> None:
         self.console.print(Text("\n再见！会话历史已自动归档。", style="dim #94a3b8"))
@@ -666,76 +637,30 @@ class TerminalUI:
         """Open an inline arrow-key session picker and return the chosen `ArchivedSession`."""
         if not sessions:
             return None
-
-        selected_idx = 0
-        # Default highlight to the latest non-current session if available
-        for idx, (sess, _) in enumerate(sessions):
-            if sess.thread_id != current_thread_id:
-                selected_idx = idx
-                break
-
-        def _render_picker() -> StyleAndTextTuples:
-            fragments: StyleAndTextTuples = [
-                ("class:picker-title", "  ✦ 选择要恢复的历史会话  "),
-                ("class:picker-hint", "(↑/↓ 选择 · Enter 切入会话 · Esc/q 取消)\n\n"),
-            ]
-            for idx, (sess, label) in enumerate(sessions):
-                is_sel = idx == selected_idx
-                prefix = "  ❯ " if is_sel else "    "
-                marker = " (当前)" if sess.thread_id == current_thread_id else ""
-                stamp = (sess.started_at or "")[:16].replace("T", " ")
-                title = label.replace("\n", " ").strip()
-                if len(title) > 42:
-                    title = f"{title[:39]}..."
-                primary = f"{prefix}{title or sess.thread_id}{marker}"
-                meta = f"  [{sess.thread_id} · {sess.message_count} 条 · {sess.model or '-'} · {stamp}]\n"
-                if is_sel:
-                    fragments.append(("class:picker-selected", primary))
-                    fragments.append(("class:picker-selected-meta", meta))
-                else:
-                    fragments.append(("class:picker-item", primary))
-                    fragments.append(("class:picker-meta", meta))
-            return fragments
-
-        kb = KeyBindings()
-
-        @kb.add("up")
-        @kb.add("k")
-        def _up(event: Any) -> None:
-            nonlocal selected_idx
-            del event
-            selected_idx = (selected_idx - 1) % len(sessions)
-
-        @kb.add("down")
-        @kb.add("j")
-        def _down(event: Any) -> None:
-            nonlocal selected_idx
-            del event
-            selected_idx = (selected_idx + 1) % len(sessions)
-
-        @kb.add("enter")
-        def _confirm(event: Any) -> None:
-            event.app.exit(result=sessions[selected_idx][0])
-
-        @kb.add("escape")
-        @kb.add("q")
-        @kb.add("c-c")
-        @kb.add("c-d")
-        def _cancel(event: Any) -> None:
-            event.app.exit(result=None)
-
-        body = Window(
-            content=FormattedTextControl(_render_picker),
-            dont_extend_height=True,
+        initial = next(
+            (i for i, (sess, _) in enumerate(sessions) if sess.thread_id != current_thread_id),
+            0,
         )
-        app: Application[Any] = Application(
-            layout=Layout(HSplit([body])),
-            key_bindings=kb,
-            style=_PROMPT_STYLE,
-            full_screen=False,
-            erase_when_done=True,
+        rows: list[tuple[str, str, Any]] = []
+        for sess, label in sessions:
+            marker = " (当前)" if sess.thread_id == current_thread_id else ""
+            stamp = (sess.started_at or "")[:16].replace("T", " ")
+            title = label.replace("\n", " ").strip()
+            if len(title) > 42:
+                title = f"{title[:39]}..."
+            rows.append(
+                (
+                    f"{title or sess.thread_id}{marker}",
+                    f"[{sess.thread_id} · {sess.message_count} 条 · {sess.model or '-'} · {stamp}]",
+                    sess,
+                )
+            )
+        return await self._run_inline_picker(
+            title="✦ 选择要恢复的历史会话",
+            hint="↑/↓ 选择 · Enter 切入会话 · Esc/q 取消",
+            rows=rows,
+            initial_index=initial,
         )
-        return await app.run_async()
 
     def render_resumed_session(
         self,

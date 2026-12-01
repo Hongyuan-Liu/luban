@@ -58,21 +58,7 @@ _RESTORABLE_CHANNELS: tuple[tuple[str, Any], ...] = (
 )
 
 
-def extract_text(content: Any) -> str:
-    """Extract plain text from string or structured block message content."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, Mapping) and item.get("type") == "text":
-                text = item.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return "".join(parts)
-    return str(content) if content is not None else ""
+from luban.utils import extract_text
 
 
 async def emit_event(on_event: EventCallback | None, event: RuntimeEvent) -> None:

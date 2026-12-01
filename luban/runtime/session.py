@@ -138,15 +138,13 @@ class AgentSessionRuntime:
             source=self._source,
         )
         if previous_bundle is not None:
-            # Preserve runtime session/permanent approvals across mid-session bundle rebuilds.
-            prev_policy = previous_bundle.approval_policy
-            for sid, patterns in prev_policy._session_patterns.items():
-                for pat in patterns:
-                    bundle.approval_policy.approve_for_session(pat, session_id=sid)
-            for pat in prev_policy.permanent_patterns:
-                if pat not in bundle.approval_policy.permanent_patterns:
-                    bundle.approval_policy._permanent_patterns.append(pat)
+            bundle.approval_policy.copy_runtime_approvals_from(previous_bundle.approval_policy)
         return bundle
+
+    @property
+    def extra_tools(self) -> tuple[BaseTool, ...]:
+        """Return currently loaded external/MCP tools."""
+        return self._extra_tools
 
     def current_model_name(self) -> str:
         """Return the active model identifier for status displays and archive tags."""

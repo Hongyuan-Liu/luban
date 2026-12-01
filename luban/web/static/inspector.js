@@ -308,44 +308,5 @@
     }
   }
 
-  async function openSessionTranscriptModal(sessionId) {
-    try {
-      const data = await apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}`);
-      const wrap = document.createElement('div');
-      wrap.className = 'form-grid';
-      const meta = document.createElement('div');
-      meta.className = 'chip-list';
-      meta.innerHTML = `
-        <span class="chip">session: ${MD.escapeHtml(data.session.session_id)}</span>
-        <span class="chip">source: ${MD.escapeHtml(data.session.source)}</span>
-        <span class="chip">model: ${MD.escapeHtml(data.session.model || '-')}</span>
-      `;
-      wrap.appendChild(meta);
-
-      (data.messages || []).forEach((m) => {
-        const item = document.createElement('div');
-        item.className = 'entry-item';
-        item.innerHTML = `
-          <div class="card-head">
-            <span class="badge ${m.role === 'user' ? 'badge-builtin' : 'badge-user'}">${MD.escapeHtml(m.role)}</span>
-            <span style="font-size:11px;color:var(--text-muted);">${fmtTime(m.created_at)}</span>
-          </div>
-          <div class="entry-text">${MD.render(m.content || '')}</div>
-        `;
-        wrap.appendChild(item);
-      });
-
-      openModal({
-        title: `归档会话详情：${data.session.title || sessionId}`,
-        bodyEl: wrap,
-        footerButtons: [{ label: '关闭', cls: 'btn-primary', onClick: closeModal }],
-      });
-    } catch (err) {
-      toast(`加载归档失败：${err.message}`, 'err');
-    }
-  }
-
-
   window.DH._renderInspector = renderInspector;
-  window.DH._openSessionTranscriptModal = openSessionTranscriptModal;
 })();

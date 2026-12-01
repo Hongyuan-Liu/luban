@@ -20,6 +20,14 @@ from luban.config.paths import (
     LubanPaths,
     resolve_paths,
 )
+from luban.config.providers import (
+    DEFAULT_PROVIDERS,
+    ProviderEntry,
+    ProviderProtocol,
+    ProviderStore,
+    fetch_remote_models,
+    split_model_spec,
+)
 from luban.config.schema import (
     ContextConfig,
     GatewayConfig,
@@ -35,6 +43,7 @@ from luban.config.schema import (
 
 __all__ = [
     "DEFAULT_HOME_DIR",
+    "DEFAULT_PROVIDERS",
     "ENV_HOME_VAR",
     "ContextConfig",
     "GatewayConfig",
@@ -44,11 +53,15 @@ __all__ = [
     "MCPServerConfig",
     "MemoryConfig",
     "ModelConfig",
+    "ProviderEntry",
+    "ProviderProtocol",
+    "ProviderStore",
     "SecretRedactingFilter",
     "SecretRedactingFormatter",
     "SecurityConfig",
     "SkillsConfig",
     "ToolsetsConfig",
+    "fetch_remote_models",
     "get_config_value",
     "load_config",
     "load_env_secrets",
@@ -58,4 +71,5 @@ __all__ = [
     "set_config_value",
     "set_env_secret",
     "setup_logging",
+    "split_model_spec",
 ]

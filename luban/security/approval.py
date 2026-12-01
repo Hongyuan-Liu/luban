@@ -115,6 +115,15 @@ class ApprovalPolicy:
         """Return currently loaded permanent allowlist patterns."""
         return tuple(self._permanent_patterns)
 
+    def copy_runtime_approvals_from(self, other: ApprovalPolicy) -> None:
+        """Preserve session and permanent allowlists from *other* across bundle rebuilds."""
+        for sid, patterns in other._session_patterns.items():
+            for pat in patterns:
+                self.approve_for_session(pat, session_id=sid)
+        for pat in other._permanent_patterns:
+            if pat not in self._permanent_patterns:
+                self._permanent_patterns.append(pat)
+
     def session_patterns(self, session_id: str) -> tuple[str, ...]:
         """Return session-scoped allowlist patterns for `session_id`."""
         return tuple(self._session_patterns.get(session_id, ()))

@@ -756,35 +756,6 @@
     renderInspector();
   }
 
-  function openAuthModal() {
-    const wrap = document.createElement('div');
-    wrap.className = 'form-grid';
-    wrap.innerHTML = `
-      <div class="form-label">若服务端设置了 LUBAN_WEB_TOKEN，请在此输入（仅保存在当前浏览器 localStorage）。</div>
-      <input id="modal-token-input" class="input" type="password" placeholder="留空表示无鉴权" />
-    `;
-    const inp = wrap.querySelector('#modal-token-input');
-    inp.value = state.token;
-    openModal({
-      title: '配置 Gateway Bearer Token',
-      bodyEl: wrap,
-      footerButtons: [
-        { label: '取消', onClick: closeModal },
-        {
-          label: '保存并重新连接',
-          cls: 'btn-primary',
-          onClick: async () => {
-            state.token = inp.value.trim();
-            localStorage.setItem(STORAGE_KEYS.token, state.token);
-            closeModal();
-            await refreshAll();
-            toast('Token 已更新', 'ok');
-          },
-        },
-      ],
-    });
-  }
-
   // ---------- Event Wiring & Bootstrap ----------
   function initEvents() {
     applyTheme(state.theme);
@@ -908,7 +879,6 @@
     makeDraftChat,
     saveActiveChatId,
     tsToMs,
-    openAuthModal,
     fmtNum,
     fmtTime,
     renderMessages,
@@ -922,11 +892,8 @@
     workspaceBasename,
     refreshAll,
     renderInspector: () => window.DH._renderInspector && window.DH._renderInspector(),
-    openSessionTranscriptModal: (sid) =>
-      window.DH._openSessionTranscriptModal && window.DH._openSessionTranscriptModal(sid),
     openProviderStudioModal: () =>
       window.DH._openProviderStudioModal && window.DH._openProviderStudioModal(),
-    renderSystemTab: (el) => window.DH._renderSystemTab && window.DH._renderSystemTab(el),
   };
 
   window.addEventListener('DOMContentLoaded', () => {
