@@ -76,7 +76,8 @@ luban web --host 0.0.0.0 --port 9000 -w /path/to/your/project
 - 单次执行：`luban run "<prompt>"` 支持 `-w/--workspace`、`-m/--model`、`-t/--thread-id`、`--yolo`。
 
 - **高危命令审批（HITL）**：默认对 `rm -rf`、`curl | sh` 等高危命令挂起审批：`y` 本次允许 / `s` 本会话记住 / `a` 永久白名单 / `n` 拒绝 / `e` 修改参数；生成中按 `Ctrl+C` 可随时中断当前轮次。
-- **快捷输入语法（终端 REPL）**：
+- **快捷输入与热键（终端 REPL）**：
+  - `Shift+Tab`：在输入框随时循环切换 Shell 安全策略（**高危审批 ↔ 高危拦截 ↔ 全部放行**），即时生效并持久化，底部状态栏实时刷新。
   - `@<文件或目录>`：输入 `@` 自动补全工作区内的文件/目录，发送时自动把文件内容或目录列表作为上下文附加给 Agent（如 `帮我重构 @luban/cli/app.py`）。
   - `!<Shell命令>`：直接在当前工作区执行本地命令（如 `!git status`、`!pytest -q`），不消耗 LLM 轮次，并将输出自动带入下一轮对话上下文。
 - **斜杠命令（CLI 与 Web 通用）**：
@@ -89,6 +90,7 @@ luban web --host 0.0.0.0 --port 9000 -w /path/to/your/project
 | `/new`、`/reset` | 归档当前段并开启全新上下文线程（让新写入的记忆/技能进入 System Prompt） |
 | `/resume`、`/sessions` | 交互式上下键选择并切入历史会话（自动预览最近上下文），也支持 `/resume last` 或 `/resume <id>` |
 | `/model`、`/models` | TUI 弹出交互式模型选择器（联动 `providers.json` 热切换并持久化），或直接 `/model <provider:id>` |
+| `/mode [prompt\|deny_dangerous\|auto_allow]` | TUI 弹出方向键安全策略选择器（也可按 `Shift+Tab` 快切），或直接传入策略名热切换并持久化 |
 | `/compact [聚焦说明]`、`/compress` | 压缩当前对话历史并切分归档谱系，可选指定需要重点保留的内容 |
 | `/context` | 查看当前会话上下文拆解（有效消息数、估算 Token、缓存命中率、记忆配额、技能索引） |
 | `/usage`、`/cost` | 查看当前会话与历史累计 Token、Prompt Cache 命中率与工具调用统计 |

@@ -1,6 +1,6 @@
 # 07 · 双端交互层：CLI REPL 与零构建模块化 Web 工作台
 
-> 对应源码：[repl.py](../../luban/cli/repl.py)、[tui.py](../../luban/cli/tui.py)、[input_expander.py](../../luban/runtime/input_expander.py)、[server.py](../../luban/web/server.py)、[web_ui.py](../../luban/web/web_ui.py)、[providers.py](../../luban/web/providers.py)、[app.js](../../luban/web/static/app.js)
+> 对应源码：[repl.py](../../luban/cli/repl.py)、[tui.py](../../luban/cli/tui.py)、[input_expander.py](../../luban/runtime/input_expander.py)、[providers.py](../../luban/config/providers.py)、[server.py](../../luban/web/server.py)、[web_ui.py](../../luban/web/web_ui.py)、[workspaces.py](../../luban/web/workspaces.py)、[routes/](../../luban/web/routes/__init__.py)、[app.js](../../luban/web/static/app.js)
 
 做好一个生产级 Agent，后端运行时只完成了 70%，剩下 30% 决定用户愿不愿意天天打开它：**终端里顺不顺手、网页端会不会闪屏、切换模型或改配置要不要重启进程**。本章拆解 Luban 如何让 CLI 与 Web 共享同一套运行时，并在零前端构建工具的前提下做出流畅的三栏工作台。
 
@@ -23,7 +23,7 @@
 
 在 [tui.py](../../luban/cli/tui.py) 中还有三处高频体验细节：
 - **实时双前缀补全**：`LubanSlashCompleter`（[L84-L152](../../luban/cli/tui.py#L84-L152)）同时支持 `/`（内置命令 + 动态发现的技能）与 `@`（工作区文件/目录，带 3 秒内存缓存避免每次按键全盘 `os.walk`）；
-- **非全屏内联选择器**：`/resume`（`select_session`，[L472-L533](../../luban/cli/tui.py#L472-L533)）与 `/model` 使用 `Application(full_screen=False, erase_when_done=True)`，上下键选中后立即擦除菜单不破坏终端回滚历史；
+- **非全屏内联选择器与 `Shift+Tab` 策略快切**：`/resume`（`select_session`）、`/model`（`select_model`）与 `/mode`（`select_approval_mode`）共用通用 `_run_inline_picker()`（`Application(full_screen=False, erase_when_done=True)`），上下键选中后立即擦除菜单不破坏终端回滚历史；输入框内按 `Shift+Tab` 可直接循环热切换 Shell 安全策略并刷新底部状态栏；
 - **双 `Ctrl+C` 逃生舱**：[repl.py](../../luban/cli/repl.py#L455-L478) 首次按下 `SIGINT` 时调用 `runtime.cancel_turn()` 优雅取消并保留 REPL，若子进程卡死则再按一次 `Ctrl+C` 直接 `os._exit(130)` 强制退出。
 
 ### 1.3 零构建 6 模块前端 SPA 与 `window.DH` 契约
@@ -34,7 +34,7 @@
 | :--- | :--- | :--- |
 | [markdown.js](../../luban/web/static/markdown.js) | 零依赖 XSS 安全 Markdown 与轻量代码高亮 | 挂载 `window.LubanMarkdown` |
 | [app.js](../../luban/web/static/app.js) | 全局 `state`、`apiFetch`、SSE 流式渲染、事件初始化 | 创建并导出 `window.DH` 命名空间 |
-| [sidebar.js](../../luban/web/static/sidebar.js) | 左侧会话列表、搜索过滤、重命名/归档/删除 | 读写 `window.DH.state` 并挂载会话方法 |
+| [sidebar.js](../../luban/web/static/sidebar.js) | AGY 风格可折叠项目目录树、本地目录选择器、会话管理与跨项目自动热切换 | 读写 `window.DH.state` 并调用 `/v1/workspaces` 与 `/v1/fs/browse` |
 | [composer.js](../../luban/web/static/composer.js) | `/` 补全菜单、`+` 文件/上传、模型与安全 Popover | 消费 `window.DH` 并统一管理弹窗互斥 |
 | [inspector.js](../../luban/web/static/inspector.js) | 右侧「记忆 / 技能」工作台（默认折叠、按需展开） | 注册 `window.DH._renderInspector` |
 | [providers.js](../../luban/web/static/providers.js) | 统一「⚙ 设置」中心（模型服务、记忆、运行、MCP、鉴权） | 注册 `window.DH._openProviderStudioModal` |
@@ -46,7 +46,7 @@
 2. **增量节点复用与签名去重**：`syncMessageColumn()` 原地复用已有的 `.tools-stack` 与 `.msg-bubble`，`updateToolCard()` 通过 `details.dataset.sig` 避免无变更工具卡重建并保留 `details.open`；
 3. **近底才自动滚屏**：`scrollMessagesIfNearBottom()` 仅在距离底部 `< 140px` 时跟随滚动，尊重用户翻阅历史。
 
-后端配置方面，[web_ui.py](../../luban/web/web_ui.py#L455-L515) 暴露统一的 `GET/PUT /v1/config`（非密钥行为配置）与 `POST/PUT /v1/providers`（[providers.py](../../luban/web/providers.py) 管理 `providers.json`）。所有修改都遵循**「先校验热生效 → 再原子持久化 `config.yaml` / `0600` `.env`」**，且 API 响应永远只返回 `api_key_configured: bool`，绝不回传明文密钥。
+后端配置方面，[web_ui.py](../../luban/web/web_ui.py) 与模块化路由 [luban/web/routes/](../../luban/web/routes/__init__.py) 暴露统一的 `GET/PUT /v1/config`、`POST/PUT /v1/providers`（由下沉至配置层的 [luban/config/providers.py](../../luban/config/providers.py) 管理 `providers.json`，彻底消除 `cli -> web` 层反转）、`GET/PUT/DELETE /v1/mcp`（敏感 `env`/`headers` 自动脱敏为 `***`）以及 `/v1/workspaces` + `/v1/fs/browse`（[workspaces.py](../../luban/web/workspaces.py)）。所有修改都遵循**「先校验热生效 → 再原子持久化 `config.yaml` / `0600` `.env`」**，绝不回传明文密钥。
 
 ---
 

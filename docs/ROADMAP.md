@@ -19,15 +19,15 @@
   - 前端已模块化拆分为 6 个独立文件：`app.js`、`sidebar.js`、`composer.js`、`inspector.js`、`providers.js`、`markdown.js`。
   - 支持无闪烁 SSE 流式输出、会话重命名/归档/删除、`+` 工作区文件挂载与本机文件上传、模型快切、服务商自定义协议配置（OpenAI 兼容 / Anthropic / Google Gemini）以及安全策略热切换。
 - **工程质量基线**：
-  - `pytest` 96 项单元与集成测试全部通过。
+  - `pytest` 98 项单元与集成测试全部通过。
   - `ruff check` 与 `ruff format --check` 零告警。
   - 前端全部静态 JS 通过 `node --check` 语法检查。
 
 ### 2. 待改进缺口与技术债
 
-1. **Gemini 协议可选依赖**：前端与 `luban/web/providers.py` 已支持 `google_genai`，`pyproject.toml` 需提供 `google` 可选依赖组并在缺包时给出明确提示。
+1. ~~**Gemini 协议可选依赖**~~（✅ 已补齐 `pyproject.toml` `[google]` 可选依赖）。
 2. **Web 端测试覆盖偏后端**：`tests/integration/test_web_ui.py` 已覆盖全部 REST/SSE 端点，但尚无浏览器侧 E2E 冒烟测试。
-3. **历史内部命名残留**：部分内部类/文档字符串仍保留原型期命名（如 `HermesConfig`、`dhermes`、`window.DH`），不影响功能，可随后续重构逐步统一。
+3. ~~**历史内部命名残留 & P0/P1 架构债**~~（✅ 已完成核心符号全面重命名为 `Luban*`、`ProviderStore` 下沉至 `luban/config/`、统一 `luban/utils/` 原子写与文本提取、拆分 `luban/web/routes/` 路由与 P0 安全/并发加固）。
 
 ---
 
@@ -55,7 +55,7 @@
 
 1. **内置高频工程技能包**：在 `luban/skills/defaults/` 下补充 4~5 个开箱即用技能（如 `code-review`、`bug-triage`、`test-writer`、`git-commit`、`refactor-plan`）。
 2. ~~**MCP 服务可视化管理**~~（✅ 已提前完成：Web「⚙ 设置 → MCP 服务」支持 `stdio`/`streamable_http`/`sse` 增删改、行内启停、连通性测试与运行时热重载）。
-3. **动态工作区切换**：支持在 Web 顶栏或 CLI 快捷切换当前项目工作区目录，无需重启 `luban web`。
+3. **动态工作区切换**：✅ Web 端已完成 AGY 风格可折叠项目目录树、本地目录选择器（`/v1/workspaces`、`/v1/fs/browse`）与 `AgentSessionRuntime.set_workspace()` 免重启热切换；后续可补齐 CLI 侧动态切换命令。
 
 ### P3｜工程化与质量护城河（持续建设）
 
