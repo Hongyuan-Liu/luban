@@ -109,7 +109,7 @@ class LoopSettingsUpdate(BaseModel):
     """Partial update for `loop` config section."""
 
     max_iterations: int | None = Field(default=None, ge=1, le=200)
-    max_turn_seconds: int | None = Field(default=None, ge=10, le=3600)
+    max_turn_seconds: int | None = Field(default=None, ge=0, le=7200)
     max_consecutive_tool_failures: int | None = Field(default=None, ge=1, le=20)
 
 
@@ -751,6 +751,30 @@ def mount_web_ui(
     async def list_providers_api() -> dict[str, Any]:
         return _providers_payload(runtime, _get_provider_store())
 
+    def _auto_activate_if_unconfigured(entry: Any) -> None:
+        if runtime.is_model_configured or not entry.models:
+            return
+        env_secrets = load_env_secrets(runtime.paths)
+        has_key = (not entry.requires_key) or bool(
+            os.environ.get(entry.api_key_env) or env_secrets.get(entry.api_key_env)
+        )
+        if not has_key:
+            return
+        secret_val = os.environ.get(entry.api_key_env) or env_secrets.get(entry.api_key_env)
+        if secret_val:
+            os.environ[entry.api_key_env] = secret_val
+        candidate_cfg = runtime.config.model.model_copy(
+            update={
+                "primary": f"{entry.protocol}:{entry.models[0]}",
+                "base_url": entry.base_url or None,
+                "api_key_env": entry.api_key_env,
+            }
+        )
+        try:
+            _apply_and_persist_model(runtime, candidate_cfg)
+        except Exception:  # noqa: BLE001 - best-effort auto-activation on first provider save
+            return
+
     @app.post("/v1/providers", dependencies=auth_dep)
     async def create_provider_api(req: ProviderCreateRequest) -> dict[str, Any]:
         store = _get_provider_store()
@@ -762,9 +786,12 @@ def mount_web_ui(
                 models=req.models,
             )
             if req.api_key and req.api_key.strip():
-                set_env_secret(runtime.paths, entry.api_key_env, req.api_key.strip())
+                key_val = req.api_key.strip()
+                set_env_secret(runtime.paths, entry.api_key_env, key_val)
+                os.environ[entry.api_key_env] = key_val
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        _auto_activate_if_unconfigured(entry)
         return {"provider_id": entry.id, **_providers_payload(runtime, store)}
 
     @app.put("/v1/providers/{provider_id}", dependencies=auth_dep)
@@ -787,12 +814,15 @@ def mount_web_ui(
                 detail=f"Provider '{provider_id}' not found.",
             )
         if req.api_key and req.api_key.strip():
+            key_val = req.api_key.strip()
             try:
-                set_env_secret(runtime.paths, updated.api_key_env, req.api_key.strip())
+                set_env_secret(runtime.paths, updated.api_key_env, key_val)
+                os.environ[updated.api_key_env] = key_val
             except ValueError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
                 ) from exc
+        _auto_activate_if_unconfigured(updated)
         return {"message": f"已保存服务商 {updated.name}", **_providers_payload(runtime, store)}
 
     @app.delete("/v1/providers/{provider_id}", dependencies=auth_dep)

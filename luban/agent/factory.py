@@ -21,7 +21,11 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
 from luban.agent.backend import build_luban_backend, mount_extra_skill_dirs
-from luban.agent.models import create_chat_model, unwrap_chat_model
+from luban.agent.models import (
+    UnconfiguredChatModel,
+    create_chat_model,
+    unwrap_chat_model,
+)
 from luban.agent.subagents import (
     _build_read_only_fs_middleware,
     build_default_subagents,
@@ -72,6 +76,8 @@ class LubanAgentBundle:
     skill_manager: SkillManager
     approval_policy: ApprovalPolicy
     session_archive: SessionArchive
+    model_configured: bool = True
+    unconfigured_reason: str | None = None
 
 
 def _resolve_model_label(active_model: BaseChatModel, config: LubanConfig, passed: bool) -> str:
@@ -126,6 +132,7 @@ def build_luban_agent(
     approval_mode_override: Literal["prompt", "auto_allow", "deny_dangerous"] | None = None,
     read_only_backend: bool = False,
     source: str = "cli",
+    allow_unconfigured_model: bool = False,
 ) -> LubanAgentBundle:
     """Assemble a complete Luban `CompiledStateGraph` via `deepagents.create_deep_agent()`."""
     paths.ensure_dirs()
@@ -156,8 +163,16 @@ def build_luban_agent(
     )
     skill_sources = mount_extra_skill_dirs(backend, permissions, config.skills.extra_dirs)
 
-    candidate_model = model if model is not None else create_chat_model(config.model)
+    candidate_model = (
+        model
+        if model is not None
+        else create_chat_model(config.model, allow_unconfigured=allow_unconfigured_model)
+    )
     active_model, fallback_models = unwrap_chat_model(candidate_model)
+    model_configured = not isinstance(active_model, UnconfiguredChatModel)
+    unconfigured_reason = (
+        active_model.reason if isinstance(active_model, UnconfiguredChatModel) else None
+    )
     model_label = _resolve_model_label(active_model, config, passed=model is not None)
 
     tool_ctx = ToolContext(
@@ -292,4 +307,6 @@ def build_luban_agent(
         skill_manager=skill_manager,
         approval_policy=approval_policy,
         session_archive=archive,
+        model_configured=model_configured,
+        unconfigured_reason=unconfigured_reason,
     )

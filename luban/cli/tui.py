@@ -355,6 +355,7 @@ class TerminalUI:
         """Start the animated thinking spinner before the first delta or tool call."""
         self._stream_buf.clear()
         self._active_tools.clear()
+        self._last_status_message: str | None = None
         self._start_live(
             Spinner("dots", text=Text(" 思考中...", style="dim #94a3b8"), style="#cbd5e1")
         )
@@ -435,6 +436,7 @@ class TerminalUI:
 
     def on_status(self, message: str) -> None:
         self.flush_stream_markdown()
+        self._last_status_message = message.strip()
         self.console.print(Text(f"  ℹ {message}", style="#38bdf8"))
 
     def on_turn_completed(
@@ -449,8 +451,9 @@ class TerminalUI:
             self.flush_stream_markdown()
         else:
             self.stop_live()
-            if final_text.strip():
-                self.console.print(Markdown(final_text.strip()))
+            cleaned = final_text.strip()
+            if cleaned and cleaned != getattr(self, "_last_status_message", None):
+                self.console.print(Markdown(cleaned))
 
         meta_parts: list[str] = []
         lat_str = _format_latency(latency_ms)

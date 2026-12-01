@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 import uuid
@@ -33,6 +34,8 @@ from luban.storage import SessionArchive, open_checkpointer
 from luban.tools import MCPLoader, open_mcp_tools
 from luban.utils import atomic_write_text
 from luban.web.web_ui import mount_web_ui
+
+logger = logging.getLogger(__name__)
 
 
 class AttachedFilePayload(BaseModel):
@@ -481,6 +484,12 @@ async def serve_web_workbench(
             extra_tools=mcp_tools,
         )
         try:
+            if not runtime.is_model_configured:
+                logger.warning(
+                    "No model API key configured yet. Open http://%s:%s and configure a provider in Settings.",
+                    bind_host,
+                    bind_port,
+                )
             app = create_web_app(runtime, archive, bearer_token=bearer_token)
             server = uvicorn.Server(
                 uvicorn.Config(

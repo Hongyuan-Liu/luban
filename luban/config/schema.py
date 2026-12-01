@@ -83,8 +83,8 @@ class MCPServerConfig(BaseModel):
 class LoopConfig(BaseModel):
     """Execution bounds and tool failure circuit-breaker thresholds."""
 
-    max_iterations: int = 30
-    max_turn_seconds: int = 300
+    max_iterations: int = 50
+    max_turn_seconds: int = 1800
     max_consecutive_tool_failures: int = 3
 
 

@@ -592,8 +592,8 @@ def test_loop_guard_config_defaults_and_circuit_breaker() -> None:
 
     cfg = LubanConfig()
     assert isinstance(cfg.loop, LoopConfig)
-    assert cfg.loop.max_iterations == 30
-    assert cfg.loop.max_turn_seconds == 300
+    assert cfg.loop.max_iterations == 50
+    assert cfg.loop.max_turn_seconds == 1800
     assert cfg.loop.max_consecutive_tool_failures == 3
 
     mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=True)

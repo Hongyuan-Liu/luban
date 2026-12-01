@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -26,8 +27,19 @@ from langgraph.graph import END
 from langgraph.types import Checkpointer
 
 from luban.agent import BUILTIN_SKILLS_DIR, LubanAgentBundle, build_luban_agent
-from luban.agent.models import unwrap_chat_model
-from luban.config import LubanConfig, LubanPaths, ModelConfig, redact_secrets
+from luban.agent.models import (
+    ModelNotConfiguredError,
+    is_missing_credentials_error,
+    unwrap_chat_model,
+)
+from luban.config import (
+    LubanConfig,
+    LubanPaths,
+    ModelConfig,
+    ProviderStore,
+    load_env_secrets,
+    redact_secrets,
+)
 from luban.middleware import (
     LoopCircuitBreakerError,
     LoopIterationLimitError,
@@ -116,6 +128,8 @@ class AgentSessionRuntime:
         self._last_undone_prompts: dict[str, str] = {}
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
         self.bundle: LubanAgentBundle = self._build_bundle(config, model_override)
+        if not self.bundle.model_configured and model_override is None:
+            self._try_adopt_ready_provider()
 
     def _build_bundle(
         self,
@@ -123,6 +137,7 @@ class AgentSessionRuntime:
         model_override: BaseChatModel | None,
         *,
         previous_bundle: LubanAgentBundle | None = None,
+        allow_unconfigured: bool = True,
     ) -> LubanAgentBundle:
         bundle = build_luban_agent(
             config,
@@ -136,10 +151,83 @@ class AgentSessionRuntime:
             approval_mode_override=self._approval_mode_override,
             read_only_backend=self._read_only_backend,
             source=self._source,
+            allow_unconfigured_model=allow_unconfigured,
         )
         if previous_bundle is not None:
             bundle.approval_policy.copy_runtime_approvals_from(previous_bundle.approval_policy)
         return bundle
+
+    @property
+    def is_model_configured(self) -> bool:
+        """Return True when the active agent bundle holds a real, credentialed model."""
+        return self.bundle.model_configured
+
+    @property
+    def unconfigured_reason(self) -> str | None:
+        """Return the setup guidance message if the active model lacks credentials."""
+        return self.bundle.unconfigured_reason
+
+    def _try_adopt_ready_provider(self) -> bool:
+        """Auto-adopt the first ready provider in `providers.json` when default config lacks a key."""
+        for key, value in load_env_secrets(self.paths).items():
+            if value:
+                os.environ.setdefault(key, value)
+        providers_file = self.paths.home / "providers.json"
+        if not providers_file.is_file():
+            return False
+        store = ProviderStore(providers_file)
+        for prov in store.list_providers():
+            if not prov.models:
+                continue
+            has_key = (not prov.requires_key) or bool(os.environ.get(prov.api_key_env))
+            if not has_key:
+                continue
+            candidate_model = self.config.model.model_copy(
+                update={
+                    "primary": f"{prov.protocol}:{prov.models[0]}",
+                    "base_url": prov.base_url or None,
+                    "api_key_env": prov.api_key_env,
+                }
+            )
+            candidate_cfg = self.config.model_copy(update={"model": candidate_model})
+            try:
+                adopted_bundle = self._build_bundle(
+                    candidate_cfg,
+                    None,
+                    previous_bundle=self.bundle,
+                    allow_unconfigured=False,
+                )
+            except Exception:
+                logger.debug("Skipping provider %s during auto-adopt", prov.id, exc_info=True)
+                continue
+            self.config = candidate_cfg
+            self.bundle = adopted_bundle
+            return True
+        return False
+
+    def _ensure_model_configured(self) -> None:
+        """Attempt lazy reload from `.env` if unconfigured, or raise `ModelNotConfiguredError`."""
+        if self.bundle.model_configured:
+            return
+        for key, value in load_env_secrets(self.paths).items():
+            if value:
+                os.environ.setdefault(key, value)
+        try:
+            self.bundle = self._build_bundle(
+                self.config,
+                self._model_override,
+                previous_bundle=self.bundle,
+                allow_unconfigured=False,
+            )
+            return
+        except Exception as exc:
+            if is_missing_credentials_error(exc):
+                if self._model_override is None and self._try_adopt_ready_provider():
+                    return
+                raise ModelNotConfiguredError(
+                    self.bundle.unconfigured_reason or f"尚未配置模型 API Key：{exc}"
+                ) from exc
+            raise
 
     @property
     def extra_tools(self) -> tuple[BaseTool, ...]:
@@ -229,6 +317,7 @@ class AgentSessionRuntime:
             new_cfg,
             None,
             previous_bundle=self.bundle,
+            allow_unconfigured=False,
         )
         self.config = new_cfg
         self._model_override = None
@@ -423,6 +512,7 @@ class AgentSessionRuntime:
         pinned_skills: list[str] | None = None,
     ) -> TurnCompleted:
         """Stream an agent turn on `thread_id`, resolving any HITL interrupts inline."""
+        self._ensure_model_configured()
         self._last_undone_prompts.pop(thread_id, None)
         bundle = self.bundle
         current_task = asyncio.current_task()

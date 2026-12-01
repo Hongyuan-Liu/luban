@@ -164,6 +164,11 @@ async def run_repl(
                     on_cycle_mode=_cycle_mode,
                 )
                 tui.render_banner()
+                if not runtime.is_model_configured:
+                    tui.on_status(
+                        "尚未配置模型 API Key，请运行 `luban web` 在设置页配置，"
+                        "或在 ~/.luban/.env 中写入密钥后直接对话。"
+                    )
                 if thread_id is not None:
                     matched = next(
                         (

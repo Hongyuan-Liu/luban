@@ -205,3 +205,26 @@ def test_memory_rejects_delimiter_and_load_from_disk_handles_lock_and_corrupt_by
     unreadable_store.load_from_disk()
     assert lock_acquired is True
     assert unreadable_store.get_frozen_snapshot() == {"memory": "", "user": ""}
+
+
+def test_file_lock_windows_msvcrt_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from luban.memory import store as store_mod
+
+    calls: list[tuple[int, int, int]] = []
+    fake_msvcrt = SimpleNamespace(
+        LK_LOCK=1,
+        LK_UNLCK=0,
+        locking=lambda fd, mode, nbytes: calls.append((fd, mode, nbytes)),
+    )
+    monkeypatch.setattr(store_mod, "fcntl", None)
+    monkeypatch.setattr(store_mod, "msvcrt", fake_msvcrt)
+
+    store = CuratedMemoryStore(tmp_path)
+    res = store.add("memory", "Windows lock works")
+    assert res.success
+    assert len(calls) == 2
+    assert calls[0][1] == fake_msvcrt.LK_LOCK and calls[0][2] == 1
+    assert calls[1][1] == fake_msvcrt.LK_UNLCK and calls[1][2] == 1
+    assert (tmp_path / ".memory.lock").stat().st_size >= 1

@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import logging
 import os
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None  # type: ignore[assignment]
+
+msvcrt: Any = _msvcrt
 
 from luban.security import ThreatScanner
 
@@ -81,6 +93,7 @@ class CuratedMemoryStore:
         self._initialized: dict[MemoryTarget, bool] = {"memory": False, "user": False}
         self._frozen_snapshot: dict[str, str] | None = None
         self._turn_failures = 0
+        self._thread_lock = threading.RLock()
 
     def _target_path(self, target: MemoryTarget) -> Path:
         return self._memories_dir / _TARGET_FILENAMES[target]
@@ -91,12 +104,27 @@ class CuratedMemoryStore:
     @contextmanager
     def _file_lock(self) -> Iterator[None]:
         self._memories_dir.mkdir(parents=True, exist_ok=True)
-        with self._lock_path().open("a+", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
+        with self._thread_lock, self._lock_path().open("a+b") as lock_file:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                lock_file.seek(0, os.SEEK_END)
+                if lock_file.tell() == 0:
+                    lock_file.write(b"\0")
+                    lock_file.flush()
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
                 yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def _write_atomic(self, path: Path, content: str) -> None:
         self._memories_dir.mkdir(parents=True, exist_ok=True)

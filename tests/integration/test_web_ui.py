@@ -333,7 +333,7 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 cfg_get = client.get("/v1/config", headers=headers)
                 assert cfg_get.status_code == 200
                 assert cfg_get.json()["memory"]["learning_nudge_enabled"] is True
-                assert cfg_get.json()["loop"]["max_iterations"] == 30
+                assert cfg_get.json()["loop"]["max_iterations"] == 50
 
                 cfg_put = client.put(
                     "/v1/config",

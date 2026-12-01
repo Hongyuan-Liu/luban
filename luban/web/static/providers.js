@@ -761,19 +761,19 @@
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-title">单轮最大步数</span>
-            <span class="setting-desc">单轮对话最多执行的模型与工具推理步数（默认 30）。</span>
+            <span class="setting-desc">单轮对话最多执行的模型与工具推理步数（默认 50）。</span>
           </div>
           <div class="setting-control">
-            <input type="number" class="input" data-cfg="loop.max_iterations" min="1" max="200" step="1" value="${Number(loop.max_iterations ?? 30)}" />
+            <input type="number" class="input" data-cfg="loop.max_iterations" min="1" max="200" step="1" value="${Number(loop.max_iterations ?? 50)}" />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-title">单轮超时（秒）</span>
-            <span class="setting-desc">单轮对话最长运行时间预算，不含人工审批等待（默认 300）。</span>
+            <span class="setting-desc">单轮对话最长运行时间预算，0 表示不限总时长，不含人工审批等待（默认 1800）。</span>
           </div>
           <div class="setting-control">
-            <input type="number" class="input" data-cfg="loop.max_turn_seconds" min="10" max="3600" step="10" value="${Number(loop.max_turn_seconds ?? 300)}" />
+            <input type="number" class="input" data-cfg="loop.max_turn_seconds" min="0" max="7200" step="60" value="${Number(loop.max_turn_seconds ?? 1800)}" />
           </div>
         </div>
         <div class="setting-row">

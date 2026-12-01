@@ -1193,3 +1193,73 @@ def test_runtime_exact_max_iterations_step1_archive_and_inner_timeout(tmp_path: 
                 rt3.close()
 
     asyncio.run(_run())
+
+
+def test_runtime_starts_without_api_key_and_recovers_after_env_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from luban.agent.models import ModelNotConfiguredError
+
+    paths, ws = _make_env(tmp_path)
+    ws2 = tmp_path / "ws2"
+    ws2.mkdir()
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_ADMIN_KEY", raising=False)
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                LubanConfig(),
+                paths,
+                ws,
+                checkpointer,
+            )
+            try:
+                assert runtime.is_model_configured is False
+                assert runtime.unconfigured_reason is not None
+                assert "OPENAI_API_KEY" in runtime.unconfigured_reason
+
+                # Switching approval mode and workspace must not fail when unconfigured.
+                assert runtime.set_approval_mode("auto_allow") == "auto_allow"
+                assert runtime.set_workspace(ws2) == ws2.resolve()
+                assert runtime.is_model_configured is False
+
+                # Running a turn raises a clear, user-friendly ModelNotConfiguredError.
+                with pytest.raises(ModelNotConfiguredError, match="尚未配置模型"):
+                    await runtime.run_turn("t-unconf", "hello")
+
+                # Writing a key to .env allows lazy recovery on next turn without restart.
+                paths.env_file.write_text("OPENAI_API_KEY=sk-test-lazy-123\n", encoding="utf-8")
+                try:
+                    runtime._ensure_model_configured()
+                    assert runtime.is_model_configured is True
+                finally:
+                    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+            finally:
+                runtime.close()
+
+            # When default OPENAI_API_KEY is missing but a ready custom provider exists in
+            # providers.json + .env, startup must auto-adopt it immediately.
+            from luban.config import ProviderStore
+
+            store = ProviderStore(paths.home / "providers.json")
+            entry = store.create_provider(
+                name="token-plan",
+                protocol="openai",
+                base_url="https://example.invalid/v1",
+                models=["qwen3.7-max", "deepseek-v4-pro"],
+            )
+            paths.env_file.write_text(
+                f"{entry.api_key_env}=sk-token-plan-456\n",
+                encoding="utf-8",
+            )
+            rt_adopted = AgentSessionRuntime(LubanConfig(), paths, ws, checkpointer)
+            try:
+                assert rt_adopted.is_model_configured is True
+                assert rt_adopted.current_model_name() == "openai:qwen3.7-max"
+                assert rt_adopted.config.model.api_key_env == entry.api_key_env
+            finally:
+                rt_adopted.close()
+                monkeypatch.delenv(entry.api_key_env, raising=False)
+
+    asyncio.run(_run())
