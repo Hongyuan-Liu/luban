@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -21,6 +22,7 @@ from rich.box import ROUNDED
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.spinner import Spinner
@@ -318,10 +320,10 @@ class TerminalUI:
             br = self._git_branch if len(self._git_branch) <= 22 else f"{self._git_branch[:19]}..."
             branch_part = f" ({br})"
         return HTML(
-            f" <{mode_cls}>{mode_icon} {mode_label}</{mode_cls}>"
+            f" <{mode_cls}>{mode_icon} {html.escape(mode_label)}</{mode_cls}>"
             f" <bottom-toolbar.dim>(Shift+Tab)</bottom-toolbar.dim>"
-            f"  │  <bottom-toolbar.model>{model}</bottom-toolbar.model>"
-            f"  │  {self._workspace_label}{branch_part}"
+            f"  │  <bottom-toolbar.model>{html.escape(model)}</bottom-toolbar.model>"
+            f"  │  {html.escape(self._workspace_label)}{html.escape(branch_part)}"
             f"  │  <bottom-toolbar.dim>↑{in_tok} ↓{out_tok}</bottom-toolbar.dim> "
         )
 
@@ -494,7 +496,7 @@ class TerminalUI:
         self.console.print(
             Panel(
                 body,
-                title=f"[bold #f8fafc]$ {command}[/]  {status_tag}",
+                title=f"[bold #f8fafc]$ {escape_markup(command)}[/]  {status_tag}",
                 subtitle="[dim]输出已带入下一轮对话上下文[/]",
                 border_style=border,
                 box=ROUNDED,

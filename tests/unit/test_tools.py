@@ -7,7 +7,7 @@ import json
 import socket
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 import pytest
@@ -241,14 +241,27 @@ def test_web_fetch_rejects_private_loopback_urls(monkeypatch: pytest.MonkeyPatch
             self.text = text
             self.headers = headers or {}
             self.url = url
+            self.encoding = "utf-8"
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def iter_bytes(self, chunk_size: int = 16_384) -> Any:
+            data = self.text.encode("utf-8")
+            for i in range(0, len(data), chunk_size):
+                yield data[i : i + chunk_size]
 
     calls: list[str] = []
 
-    def _fake_redirect_get(url: str, **kwargs: Any) -> _FakeResponse:
+    def _fake_redirect_stream(method: str, url: str, **kwargs: Any) -> _FakeResponse:
+        del method, kwargs
         calls.append(url)
         return _FakeResponse(302, headers={"location": "http://127.0.0.1:9000/internal"}, url=url)
 
-    monkeypatch.setattr(httpx, "get", _fake_redirect_get)
+    monkeypatch.setattr(httpx, "stream", _fake_redirect_stream)
     redir_out = json.loads(tool.invoke({"url": "https://public.example.com/start"}))
     assert redir_out["success"] is False and "blocked" in redir_out["error"].lower()
     assert calls == ["https://public.example.com/start"]
@@ -256,8 +269,8 @@ def test_web_fetch_rejects_private_loopback_urls(monkeypatch: pytest.MonkeyPatch
     # Successful public fetch
     monkeypatch.setattr(
         httpx,
-        "get",
-        lambda url, **kwargs: _FakeResponse(
+        "stream",
+        lambda method, url, **kwargs: _FakeResponse(
             200,
             text="Hello public world",
             headers={"content-type": "text/plain"},
@@ -416,9 +429,10 @@ def test_reviewer_subagent_readonly_and_subagent_loop_guard(tmp_path: Path) -> N
         reviewer = by_name["reviewer"]
         assert reviewer["mode"] == "isolated"
         assert [t.name for t in reviewer["tools"]] == ["git_inspect"]  # type: ignore[union-attr]
-        assert len(reviewer["middleware"]) == 1
+        assert len(reviewer["middleware"]) == 2
         fs_mw = reviewer["middleware"][0]
         assert fs_mw.name == "FilesystemMiddleware"
+        assert isinstance(reviewer["middleware"][1], LoopGuardMiddleware)
         assert {t.name for t in fs_mw.tools} == {"ls", "read_file", "glob", "grep"}  # type: ignore[attr-defined]
         assert "PASS" in reviewer["system_prompt"]
         assert "REVISE" in reviewer["system_prompt"]

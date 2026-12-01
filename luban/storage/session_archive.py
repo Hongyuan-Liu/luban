@@ -55,7 +55,7 @@ class SessionArchive:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._closed = False
-        self._conn = sqlite3.connect(raw_path, check_same_thread=False)
+        self._conn = sqlite3.connect(raw_path, check_same_thread=False, isolation_level="IMMEDIATE")
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
 ScanScope = Literal["context", "strict"]
 
-_INVISIBLE_CHAR_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f]")
+_INVISIBLE_CHAR_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +159,7 @@ class ThreatScanner:
         rules: tuple[_ThreatRule, ...] = (
             _CONTEXT_RULES if scope == "context" else _CONTEXT_RULES + _STRICT_ONLY_RULES
         )
-        normalized = _INVISIBLE_CHAR_RE.sub("", text)
+        normalized = _INVISIBLE_CHAR_RE.sub("", unicodedata.normalize("NFKC", text))
         findings: list[ThreatFinding] = []
         for rule in rules:
             target = text if rule.scan_raw else normalized

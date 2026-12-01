@@ -193,15 +193,15 @@ class SkillManager:
         if fm_err is not None:
             return self._fail(name, fm_err)
 
+        if (threat := self._scan_if_guarded(content)) is not None:
+            return self._fail(
+                name,
+                f"Skill {name!r} blocked by security guard: {threat}",
+            )
+
         skill_md = skill_dir / "SKILL.md"
         try:
             _write_atomic(skill_md, content)
-            if (threat := self._scan_if_guarded(content)) is not None:
-                shutil.rmtree(skill_dir, ignore_errors=True)
-                return self._fail(
-                    name,
-                    f"Skill {name!r} blocked by security guard and rolled back: {threat}",
-                )
         except OSError as exc:
             shutil.rmtree(skill_dir, ignore_errors=True)
             return self._fail(name, f"Failed to create skill {name!r}: {exc}")
@@ -230,16 +230,16 @@ class SkillManager:
         if fm_err is not None:
             return self._fail(name, fm_err, path=skill_md)
 
+        if (threat := self._scan_if_guarded(content)) is not None:
+            return self._fail(
+                name,
+                f"Skill edit for {name!r} blocked by security guard: {threat}",
+                path=skill_md,
+            )
+
         previous = skill_md.read_text(encoding="utf-8")
         try:
             _write_atomic(skill_md, content)
-            if (threat := self._scan_if_guarded(content)) is not None:
-                _write_atomic(skill_md, previous)
-                return self._fail(
-                    name,
-                    f"Skill edit for {name!r} blocked by security guard and rolled back: {threat}",
-                    path=skill_md,
-                )
         except OSError as exc:
             with suppress(OSError):
                 _write_atomic(skill_md, previous)
@@ -292,15 +292,15 @@ class SkillManager:
             if fm_err is not None:
                 return self._fail(name, fm_err, path=target)
 
+        if (threat := self._scan_if_guarded(updated)) is not None:
+            return self._fail(
+                name,
+                f"Patch to {rel_path!r} blocked by security guard: {threat}",
+                path=target,
+            )
+
         try:
             _write_atomic(target, updated)
-            if (threat := self._scan_if_guarded(updated)) is not None:
-                _write_atomic(target, current)
-                return self._fail(
-                    name,
-                    f"Patch to {rel_path!r} blocked by security guard and rolled back: {threat}",
-                    path=target,
-                )
         except OSError as exc:
             with suppress(OSError):
                 _write_atomic(target, current)
@@ -341,25 +341,15 @@ class SkillManager:
         if path_err is not None or target is None:
             return self._fail(name, path_err or "Invalid relative path.")
 
-        existed = target.exists()
-        previous = target.read_text(encoding="utf-8") if existed and target.is_file() else None
-        subdir = skill_dir / Path(rel_path).parts[0]
-        subdir_existed = subdir.exists()
+        if (threat := self._scan_if_guarded(content)) is not None:
+            return self._fail(
+                name,
+                f"Supporting file {rel_path!r} blocked by security guard: {threat}",
+                path=target,
+            )
 
         try:
             _write_atomic(target, content)
-            if (threat := self._scan_if_guarded(content)) is not None:
-                if existed and previous is not None:
-                    _write_atomic(target, previous)
-                else:
-                    target.unlink(missing_ok=True)
-                    if not subdir_existed and subdir.is_dir():
-                        shutil.rmtree(subdir, ignore_errors=True)
-                return self._fail(
-                    name,
-                    f"Supporting file {rel_path!r} blocked by security guard and rolled back: {threat}",
-                    path=target,
-                )
         except OSError as exc:
             return self._fail(name, f"Failed to write {rel_path!r}: {exc}", path=target)
 

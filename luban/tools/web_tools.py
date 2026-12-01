@@ -102,6 +102,7 @@ def create_web_fetch_tool() -> BaseTool:
             max_chars: Maximum response characters to return (clamped to 1..100000).
         """
         clamped_chars = max(_MIN_MAX_CHARS, min(_MAX_ALLOWED_CHARS, max_chars))
+        max_bytes = min(2_000_000, max(65_536, clamped_chars * 4))
         current_url = url.strip()
 
         for _ in range(_MAX_REDIRECTS + 1):
@@ -112,40 +113,57 @@ def create_web_fetch_tool() -> BaseTool:
                 )
 
             try:
-                response = httpx.get(
+                with httpx.stream(
+                    "GET",
                     current_url,
                     timeout=_DEFAULT_TIMEOUT,
                     follow_redirects=False,
                     headers={"User-Agent": "Luban/0.1"},
-                )
+                ) as response:
+                    if 300 <= response.status_code < 400 and (
+                        location := response.headers.get("location")
+                    ):
+                        current_url = urljoin(current_url, location)
+                        continue
+
+                    chunks: list[bytes] = []
+                    total_bytes = 0
+                    byte_truncated = False
+                    for chunk in response.iter_bytes(chunk_size=16_384):
+                        if not chunk:
+                            continue
+                        remaining = max_bytes - total_bytes
+                        if len(chunk) > remaining:
+                            chunks.append(chunk[:remaining])
+                            byte_truncated = True
+                            break
+                        chunks.append(chunk)
+                        total_bytes += len(chunk)
+
+                    encoding = response.encoding or "utf-8"
+                    body = b"".join(chunks).decode(encoding, errors="replace")
+                    truncated = byte_truncated or len(body) > clamped_chars
+                    return json.dumps(
+                        {
+                            "success": 200 <= response.status_code < 400,
+                            "url": str(response.url),
+                            "status_code": response.status_code,
+                            "content_type": response.headers.get("content-type", ""),
+                            "truncated": truncated,
+                            "content": body[:clamped_chars],
+                            "error": (
+                                None
+                                if 200 <= response.status_code < 400
+                                else f"HTTP status {response.status_code}"
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
             except httpx.HTTPError as exc:
                 return json.dumps(
                     {"success": False, "url": current_url, "error": f"HTTP fetch failed: {exc}"},
                     ensure_ascii=False,
                 )
-
-            if 300 <= response.status_code < 400 and (location := response.headers.get("location")):
-                current_url = urljoin(current_url, location)
-                continue
-
-            body = response.text
-            truncated = len(body) > clamped_chars
-            return json.dumps(
-                {
-                    "success": 200 <= response.status_code < 400,
-                    "url": str(response.url),
-                    "status_code": response.status_code,
-                    "content_type": response.headers.get("content-type", ""),
-                    "truncated": truncated,
-                    "content": body[:clamped_chars],
-                    "error": (
-                        None
-                        if 200 <= response.status_code < 400
-                        else f"HTTP status {response.status_code}"
-                    ),
-                },
-                ensure_ascii=False,
-            )
 
         return json.dumps(
             {

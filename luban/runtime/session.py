@@ -242,12 +242,21 @@ class AgentSessionRuntime:
         mode: Literal["prompt", "auto_allow", "deny_dangerous"],
     ) -> str:
         """Hot-reload the agent graph with a new Shell command approval mode."""
+        prev_override = self._approval_mode_override
+        new_sec = self.config.security.model_copy(update={"approval_mode": mode})
+        new_cfg = self.config.model_copy(update={"security": new_sec})
         self._approval_mode_override = mode
-        self.bundle = self._build_bundle(
-            self.config,
-            self._model_override,
-            previous_bundle=self.bundle,
-        )
+        try:
+            new_bundle = self._build_bundle(
+                new_cfg,
+                self._model_override,
+                previous_bundle=self.bundle,
+            )
+        except Exception:
+            self._approval_mode_override = prev_override
+            raise
+        self.config = new_cfg
+        self.bundle = new_bundle
         return self.bundle.approval_policy.approval_mode
 
     def set_workspace(self, workspace_dir: Path | str) -> Path:
@@ -307,10 +316,13 @@ class AgentSessionRuntime:
         thread_id: str,
         escalation_text: str,
         stop_reason: str,
+        *,
+        bundle: LubanAgentBundle | None = None,
     ) -> None:
         """Close dangling `tool_calls`, append an escalation message, and archive it."""
+        active_bundle = bundle or self.bundle
         run_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
-        state = await self.bundle.graph.aget_state(run_cfg)
+        state = await active_bundle.graph.aget_state(run_cfg)
         values = state.values if isinstance(state.values, Mapping) else {}
         messages = list(values.get("messages") or [])
 
@@ -396,12 +408,12 @@ class AgentSessionRuntime:
             "active_archive_session_id": session_id,
             "archived_message_count": len(messages) + len(repair_messages),
         }
-        terminal_node = _resolve_terminal_node(self.bundle.graph)
+        terminal_node = _resolve_terminal_node(active_bundle.graph)
         if terminal_node is not None:
-            await self.bundle.graph.aupdate_state(run_cfg, state_update, as_node=terminal_node)
+            await active_bundle.graph.aupdate_state(run_cfg, state_update, as_node=terminal_node)
         else:
-            await self.bundle.graph.aupdate_state(run_cfg, state_update)
-            await self.bundle.graph.aupdate_state(run_cfg, None, as_node=END)
+            await active_bundle.graph.aupdate_state(run_cfg, state_update)
+            await active_bundle.graph.aupdate_state(run_cfg, None, as_node=END)
 
     async def run_turn(
         self,
@@ -414,6 +426,7 @@ class AgentSessionRuntime:
     ) -> TurnCompleted:
         """Stream an agent turn on `thread_id`, resolving any HITL interrupts inline."""
         self._last_undone_prompts.pop(thread_id, None)
+        bundle = self.bundle
         current_task = asyncio.current_task()
         if current_task is not None:
             self._active_tasks[thread_id] = current_task
@@ -463,7 +476,7 @@ class AgentSessionRuntime:
                     try:
                         try:
                             async with asyncio.timeout(remaining_budget) as timeout_ctx:
-                                async for mode, chunk in self.bundle.graph.astream(
+                                async for mode, chunk in bundle.graph.astream(
                                     stream_input,
                                     config=config,
                                     stream_mode=["messages", "updates"],
@@ -485,7 +498,7 @@ class AgentSessionRuntime:
                                             for k in chunk
                                         ):
                                             await apply_pending_approvals(
-                                                self.bundle.approval_policy,
+                                                bundle.approval_policy,
                                                 pending_approvals,
                                                 thread_id,
                                                 on_event=on_event,
@@ -561,11 +574,11 @@ class AgentSessionRuntime:
                                 0.0, remaining_budget - (time.monotonic() - segment_start)
                             )
 
-                    state = await self.bundle.graph.aget_state(config)
+                    state = await bundle.graph.aget_state(config)
                     if not state.interrupts:
                         if pending_approvals:
                             await apply_pending_approvals(
-                                self.bundle.approval_policy,
+                                bundle.approval_policy,
                                 pending_approvals,
                                 thread_id,
                                 on_event=on_event,
@@ -622,7 +635,9 @@ class AgentSessionRuntime:
                     "Send a follow-up message to continue."
                 )
             escalation_text = redact_secrets(escalation_text)
-            await self._repair_interrupted_turn(thread_id, escalation_text, stop_reason)
+            await self._repair_interrupted_turn(
+                thread_id, escalation_text, stop_reason, bundle=bundle
+            )
             await emit_event(on_event, StatusNotice(message=escalation_text))
             latency_ms = max(0, int((time.monotonic() - turn_start_mono) * 1000))
             completed = TurnCompleted(
@@ -638,6 +653,16 @@ class AgentSessionRuntime:
         except asyncio.CancelledError:
             stop_reason = "cancelled"
             error_message = "Turn cancelled."
+            try:
+                cur_state = await asyncio.shield(bundle.graph.aget_state(config))
+                if not cur_state.interrupts:
+                    await asyncio.shield(
+                        self._repair_interrupted_turn(
+                            thread_id, "Turn cancelled.", "cancelled", bundle=bundle
+                        )
+                    )
+            except Exception as repair_exc:  # noqa: BLE001 - best-effort cleanup during cancellation
+                logger.debug("Cancelled-turn repair skipped: %s", repair_exc)
             await emit_event(on_event, StatusNotice(message="Turn cancelled."))
             raise
         except Exception as exc:

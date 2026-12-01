@@ -279,7 +279,7 @@ async def fetch_remote_models(
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
     t0 = time.monotonic()
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         resp = await client.get(url, headers=headers)
     latency_ms = int((time.monotonic() - t0) * 1000)
     if resp.status_code >= 400:

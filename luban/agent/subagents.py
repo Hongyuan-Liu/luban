@@ -140,7 +140,13 @@ def build_default_subagents(
         ),
         "tools": researcher_tools,
         "model": model,
-        "middleware": [_build_read_only_fs_middleware(backend)],
+        "middleware": [
+            _build_read_only_fs_middleware(backend),
+            LoopGuardMiddleware(
+                max_consecutive_failures=max_consecutive_tool_failures,
+                raise_on_trip=False,
+            ),
+        ],
         "mode": "isolated",
     }
 
@@ -155,7 +161,13 @@ def build_default_subagents(
         "system_prompt": _REVIEWER_SYSTEM_PROMPT,
         "tools": reviewer_tools,
         "model": model,
-        "middleware": [_build_read_only_fs_middleware(backend)],
+        "middleware": [
+            _build_read_only_fs_middleware(backend),
+            LoopGuardMiddleware(
+                max_consecutive_failures=max_consecutive_tool_failures,
+                raise_on_trip=False,
+            ),
+        ],
         "mode": "isolated",
     }
 

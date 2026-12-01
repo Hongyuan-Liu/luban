@@ -312,12 +312,38 @@ def _memory_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
     }
 
 
+_MCP_SECRET_KEY_RE = re.compile(r"(key|token|secret|password|auth|credential)", re.IGNORECASE)
+_REDACTED_PLACEHOLDER = "***"
+
+
+def _redact_mcp_mapping(mapping: dict[str, str]) -> dict[str, str]:
+    return {
+        k: (_REDACTED_PLACEHOLDER if _MCP_SECRET_KEY_RE.search(k) and v else v)
+        for k, v in mapping.items()
+    }
+
+
+def _restore_redacted_mapping(
+    submitted: dict[str, str], existing: dict[str, str] | None
+) -> dict[str, str]:
+    prev = existing or {}
+    out: dict[str, str] = {}
+    for k, v in submitted.items():
+        if v == _REDACTED_PLACEHOLDER and k in prev:
+            out[k] = prev[k]
+        else:
+            out[k] = v
+    return out
+
+
 def _mcp_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
     cfg = runtime.config
-    servers = [
-        {"name": name, **srv.model_dump(mode="json")}
-        for name, srv in sorted(cfg.mcp_servers.items())
-    ]
+    servers = []
+    for name, srv in sorted(cfg.mcp_servers.items()):
+        dumped = srv.model_dump(mode="json")
+        dumped["env"] = _redact_mcp_mapping(dumped.get("env") or {})
+        dumped["headers"] = _redact_mcp_mapping(dumped.get("headers") or {})
+        servers.append({"name": name, **dumped})
     loaded_tools = [getattr(t, "name", str(t)) for t in runtime._extra_tools]
     enabled_set = set(cfg.toolsets.enabled)
     return {
@@ -327,16 +353,23 @@ def _mcp_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
     }
 
 
-def _build_mcp_server_config(name: str, req: MCPServerUpsertRequest) -> MCPServerConfig:
+def _build_mcp_server_config(
+    name: str,
+    req: MCPServerUpsertRequest,
+    *,
+    existing: MCPServerConfig | None = None,
+) -> MCPServerConfig:
     cleaned_cmd = req.command.strip() if req.command else None
     cleaned_url = req.url.strip() if req.url else None
+    raw_env = {k.strip(): v for k, v in req.env.items() if k.strip()}
+    raw_headers = {k.strip(): v for k, v in req.headers.items() if k.strip()}
     srv = MCPServerConfig(
         transport=req.transport,
         command=cleaned_cmd,
         args=[a.strip() for a in req.args if a.strip()],
-        env={k.strip(): v for k, v in req.env.items() if k.strip()},
+        env=_restore_redacted_mapping(raw_env, existing.env if existing else None),
         url=cleaned_url,
-        headers={k.strip(): v for k, v in req.headers.items() if k.strip()},
+        headers=_restore_redacted_mapping(raw_headers, existing.headers if existing else None),
         enabled=req.enabled,
     )
     # Validate required transport fields even if currently toggled disabled
@@ -570,8 +603,9 @@ def mount_web_ui(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="MCP 服务名称仅支持字母、数字、下划线和短横线（1-48 字符，以字母或数字开头）。",
             )
+        existing_srv = runtime.config.mcp_servers.get(cleaned)
         try:
-            srv_cfg = _build_mcp_server_config(cleaned, req)
+            srv_cfg = _build_mcp_server_config(cleaned, req, existing=existing_srv)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -606,8 +640,9 @@ def mount_web_ui(
     ) -> dict[str, Any]:
         cleaned = name.strip()
         if req is not None:
+            existing_srv = runtime.config.mcp_servers.get(cleaned)
             try:
-                srv_cfg = _build_mcp_server_config(cleaned, req).model_copy(
+                srv_cfg = _build_mcp_server_config(cleaned, req, existing=existing_srv).model_copy(
                     update={"enabled": True}
                 )
             except ValueError as exc:
@@ -799,14 +834,17 @@ def mount_web_ui(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Provider '{provider_id}' not found.",
             )
-        env_secrets = load_env_secrets(runtime.paths)
-        api_key = (
-            (req.api_key.strip() if req and req.api_key else None)
-            or os.environ.get(entry.api_key_env)
-            or env_secrets.get(entry.api_key_env)
-        )
         base_url = req.base_url.strip() if req and req.base_url is not None else entry.base_url
         protocol = req.protocol if req and req.protocol is not None else entry.protocol
+        explicit_key = req.api_key.strip() if req and req.api_key else None
+        # Only attach persisted credentials when querying the persisted base_url
+        if explicit_key:
+            api_key: str | None = explicit_key
+        elif base_url.rstrip("/") == entry.base_url.strip().rstrip("/"):
+            env_secrets = load_env_secrets(runtime.paths)
+            api_key = os.environ.get(entry.api_key_env) or env_secrets.get(entry.api_key_env)
+        else:
+            api_key = None
         try:
             models, latency_ms = await fetch_remote_models(
                 protocol=protocol,
