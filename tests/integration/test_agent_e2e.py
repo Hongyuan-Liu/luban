@@ -540,14 +540,15 @@ def test_agent_models_fallbacks_and_subagents(
             config=cfg_web, memory_store=store, skill_manager=sm, session_archive=archive
         )
         default_subs = build_default_subagents(ctx, model=fallback_ok, enable_fork_worker=False)
-        assert [s["name"] for s in default_subs] == ["researcher"]
+        assert [s["name"] for s in default_subs] == ["researcher", "reviewer"]
         assert default_subs[0]["mode"] == "isolated"
         assert {t.name for t in default_subs[0]["tools"]} == {"session_search", "web_fetch"}  # type: ignore[union-attr]
+        assert default_subs[1]["mode"] == "isolated"
 
         with_fork = build_default_subagents(ctx, model=fallback_ok, enable_fork_worker=True)
-        assert [s["name"] for s in with_fork] == ["researcher", "worker"]
-        assert with_fork[1]["mode"] == "fork"
-        assert "skills" not in with_fork[1]
+        assert [s["name"] for s in with_fork] == ["researcher", "reviewer", "worker"]
+        assert with_fork[2]["mode"] == "fork"
+        assert "skills" not in with_fork[2]
     finally:
         archive.close()
 
@@ -789,13 +790,14 @@ def test_e2e_subagent_read_only_researcher_without_backend_and_fork_worker_polic
         assert {t.name for t in fs_mw.tools} == {"ls", "read_file", "glob", "grep"}  # type: ignore[attr-defined]
 
         # Worker inherits CommandDenyMiddleware in deny_dangerous mode, and interrupt_on in prompt mode
-        worker_spec = subs_no_backend[1]
+        worker_spec = next(s for s in subs_no_backend if s["name"] == "worker")
         assert worker_spec["name"] == "worker"
         assert any(isinstance(m, CommandDenyMiddleware) for m in worker_spec.get("middleware", []))
         prompt_subs = build_default_subagents(
             ctx, model=researcher_llm, approval_policy=prompt_policy, enable_fork_worker=True
         )
-        assert prompt_subs[1].get("interrupt_on") is not None
+        prompt_worker = next(s for s in prompt_subs if s["name"] == "worker")
+        assert prompt_worker.get("interrupt_on") is not None
 
         # Compile create_deep_agent using backend=None subagents and verify researcher reads /notes.txt
         main_llm = ScriptedFakeChatModel(
@@ -875,11 +877,12 @@ def test_e2e_subagent_read_only_researcher_without_backend_and_fork_worker_polic
             approval_policy=deny_policy,
             enable_fork_worker=True,
         )
+        fork_worker = next(s for s in fork_subs if s["name"] == "worker")
         with pytest.warns(LangChainBetaWarning):
             fork_graph = create_deep_agent(
                 model=fork_llm,
                 backend=rw_backend,
-                subagents=[fork_subs[1]],
+                subagents=[fork_worker],
             )
         fork_graph.invoke({"messages": [HumanMessage(content="Run worker")]})
         assert tmpdir.exists()

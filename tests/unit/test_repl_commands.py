@@ -139,3 +139,68 @@ def test_repl_new_slash_commands_at_ref_and_bang_shell(tmp_path: Path) -> None:
     # Second LLM turn came from `/init`
     assert "AGENTS.md" in seen_prompts[1]
     assert "重点说明测试命令" in seen_prompts[1]
+
+
+def test_review_slash_command_enabled_and_disabled(tmp_path: Path) -> None:
+    from luban.runtime.commands import BUILTIN_SLASH_CATALOG, dispatch_slash_command
+    from luban.storage import SessionArchive
+
+    assert any(cmd == "/review" for cmd, _ in BUILTIN_SLASH_CATALOG)
+
+    archive = SessionArchive(tmp_path / "archive.sqlite")
+    try:
+
+        class _StubRuntime:
+            def __init__(self, cfg: HermesConfig) -> None:
+                self.config = cfg
+                self.session_archive = archive
+
+            def rotate_session_thread(self, thread_id: str) -> str:
+                return thread_id
+
+            def switch_model(self, model_spec: str) -> str:
+                return model_spec
+
+            def discover_skills(self) -> list[dict[str, str]]:
+                return []
+
+            def cancel_turn(self, thread_id: str) -> bool:
+                return False
+
+            def current_model_name(self) -> str:
+                return "test"
+
+            async def compress_thread(self, thread_id: str, *, focus: str | None = None) -> str:
+                return ""
+
+            async def undo_last_turn(self, thread_id: str) -> str:
+                return ""
+
+            async def retry_last_turn(self, thread_id: str) -> tuple[str, str | None]:
+                return ("", None)
+
+        enabled_cfg = HermesConfig()
+        enabled_cfg.toolsets.subagents_enabled = True
+        enabled_rt = _StubRuntime(enabled_cfg)
+
+        res = asyncio.run(dispatch_slash_command(enabled_rt, "t1", "/review check auth"))
+        assert res.handled is True
+        assert res.forwarded_prompt is not None
+        assert "reviewer" in res.forwarded_prompt
+        assert "check auth" in res.forwarded_prompt
+
+        res_no_focus = asyncio.run(dispatch_slash_command(enabled_rt, "t1", "/review"))
+        assert res_no_focus.handled is True
+        assert res_no_focus.forwarded_prompt is not None
+        assert "reviewer" in res_no_focus.forwarded_prompt
+
+        disabled_cfg = HermesConfig()
+        disabled_cfg.toolsets.subagents_enabled = False
+        disabled_rt = _StubRuntime(disabled_cfg)
+
+        disabled_res = asyncio.run(dispatch_slash_command(disabled_rt, "t1", "/review check auth"))
+        assert disabled_res.handled is True
+        assert disabled_res.forwarded_prompt is None
+        assert "subagents_enabled" in disabled_res.output or "子代理" in disabled_res.output
+    finally:
+        archive.close()

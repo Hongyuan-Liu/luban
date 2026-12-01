@@ -181,6 +181,7 @@ def build_hermes_agent(
                 disabled_skills=config.skills.disabled,
                 read_only_backend=read_only_backend,
                 fallback_models=fallback_models,
+                max_consecutive_tool_failures=config.loop.max_consecutive_tool_failures,
             ),
             *build_default_subagents(
                 tool_ctx,
@@ -188,6 +189,8 @@ def build_hermes_agent(
                 backend=backend,
                 enabled_toolsets=enabled_toolsets,
                 approval_policy=approval_policy,
+                workspace_dir=workspace_dir,
+                max_consecutive_tool_failures=config.loop.max_consecutive_tool_failures,
             ),
         ]
     else:

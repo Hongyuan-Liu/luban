@@ -1,8 +1,9 @@
-"""Declarative DeepAgents SubAgent builders (`general-purpose`, `researcher`, optional `worker`)."""
+"""Declarative DeepAgents SubAgent builders (`general-purpose`, `researcher`, `reviewer`, optional `worker`)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 
 from deepagents import SubAgent
 from deepagents.backends.protocol import BackendProtocol
@@ -11,12 +12,32 @@ from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from langchain.agents.middleware import AgentMiddleware, ModelFallbackMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from luban.middleware import CommandDenyMiddleware, HermesSkillsMiddleware
+from luban.middleware import CommandDenyMiddleware, HermesSkillsMiddleware, LoopGuardMiddleware
 from luban.security import ApprovalPolicy
 from luban.tools import ToolContext, build_default_registry
+from luban.tools.git_readonly_tool import create_git_inspect_tool
 
 _READ_ONLY_FILESYSTEM_TOOLS = ["ls", "read_file", "glob", "grep"]
 _RESEARCHER_DOMAIN_TOOLS = frozenset({"session_search", "web_fetch"})
+
+_REVIEWER_SYSTEM_PROMPT = (
+    "# Role\n"
+    "You are an independent read-only code reviewer running in a clean, isolated context. "
+    "You did not produce this work and MUST NOT defend the main agent's decisions.\n\n"
+    "# Review Procedure\n"
+    "1. Inspect the actual workspace changes and relevant files directly using `git_inspect` "
+    "and read-only file tools (`ls`, `read_file`, `glob`, `grep`).\n"
+    "2. Independently evaluate every requirement and acceptance criterion.\n"
+    "3. Cite concrete `file:line` evidence for every claim and finding.\n"
+    "4. Identify missing requirements, bugs, edge cases, regressions, and unintended side effects.\n"
+    "5. Strictly separate **Blocking Issues** from **Non-blocking Suggestions**.\n"
+    "6. Strictly read-only: NEVER attempt to modify files or run shell commands.\n\n"
+    "# Output Format\n"
+    "- **Verdict:** `PASS` | `REVISE` | `UNCERTAIN`\n"
+    "- **Blocking Issues:** bullet list with `file:line` evidence (or `None`)\n"
+    "- **Non-blocking Suggestions:** bullet list with `file:line` evidence (or `None`)\n"
+    "- **Evidence Checked:** concise list of files/diffs inspected"
+)
 
 
 class _BackendAwareFilesystemMiddleware(FilesystemMiddleware):
@@ -53,6 +74,7 @@ def build_general_purpose_subagent(
     disabled_skills: Sequence[str] = (),
     read_only_backend: bool = False,
     fallback_models: Sequence[BaseChatModel] = (),
+    max_consecutive_tool_failures: int = 3,
 ) -> SubAgent:
     """Build explicit `general-purpose` subagent inheriting Hermes security & skill policies."""
     gp_middleware: list[AgentMiddleware] = [
@@ -60,7 +82,11 @@ def build_general_purpose_subagent(
             backend=backend,
             sources=list(skill_sources),
             disabled_skills=list(disabled_skills),
-        )
+        ),
+        LoopGuardMiddleware(
+            max_consecutive_failures=max_consecutive_tool_failures,
+            raise_on_trip=False,
+        ),
     ]
     if read_only_backend:
         gp_middleware.append(_build_read_only_fs_middleware(backend))
@@ -91,8 +117,10 @@ def build_default_subagents(
     enabled_toolsets: Sequence[str] | None = None,
     approval_policy: ApprovalPolicy | None = None,
     enable_fork_worker: bool = False,
+    workspace_dir: Path | None = None,
+    max_consecutive_tool_failures: int = 3,
 ) -> list[SubAgent]:
-    """Construct the default isolated `researcher` and optional forked `worker` subagents."""
+    """Construct the default isolated `researcher`, `reviewer`, and optional forked `worker` subagents."""
     registry = build_default_registry()
     available_tools = registry.build_tools(ctx, enabled_toolsets=enabled_toolsets)
     researcher_tools = [tool for tool in available_tools if tool.name in _RESEARCHER_DOMAIN_TOOLS]
@@ -116,9 +144,29 @@ def build_default_subagents(
         "mode": "isolated",
     }
 
-    subagents: list[SubAgent] = [researcher]
+    reviewer_tools = [create_git_inspect_tool(workspace_dir)] if workspace_dir is not None else []
+    reviewer: SubAgent = {
+        "name": "reviewer",
+        "description": (
+            "Independent read-only code reviewer running in an isolated context to inspect "
+            "git status/diffs/log and workspace files against acceptance criteria, reporting "
+            "blocking issues, non-blocking suggestions, and a PASS/REVISE/UNCERTAIN verdict."
+        ),
+        "system_prompt": _REVIEWER_SYSTEM_PROMPT,
+        "tools": reviewer_tools,
+        "model": model,
+        "middleware": [_build_read_only_fs_middleware(backend)],
+        "mode": "isolated",
+    }
+
+    subagents: list[SubAgent] = [researcher, reviewer]
     if enable_fork_worker:
-        worker_middleware: list[AgentMiddleware] = []
+        worker_middleware: list[AgentMiddleware] = [
+            LoopGuardMiddleware(
+                max_consecutive_failures=max_consecutive_tool_failures,
+                raise_on_trip=False,
+            )
+        ]
         if approval_policy is not None and approval_policy.approval_mode == "deny_dangerous":
             worker_middleware.append(CommandDenyMiddleware(approval_policy))
         worker: SubAgent = {
@@ -132,10 +180,9 @@ def build_default_subagents(
                 "and report concise results and verification evidence."
             ),
             "model": model,
+            "middleware": worker_middleware,
             "mode": "fork",
         }
-        if worker_middleware:
-            worker["middleware"] = worker_middleware
         if (
             approval_policy is not None
             and (interrupt_on := approval_policy.to_interrupt_on()) is not None

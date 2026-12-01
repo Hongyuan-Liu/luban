@@ -17,6 +17,7 @@ _SLASH_CMD_RE = re.compile(r"^/([a-zA-Z0-9_-]+)(?:\s+(.*))?$", re.DOTALL)
 
 BUILTIN_SLASH_CATALOG: tuple[tuple[str, str], ...] = (
     ("/init", "分析当前项目并生成或更新 AGENTS.md"),
+    ("/review", "调用独立只读评审器审查当前工作区变更（/review [关注点]）"),
     ("/clear", "清空当前上下文、开启新会话并清屏"),
     ("/new", "归档当前段并开启新上下文线程（别名 /reset）"),
     ("/resume", "交互式选择并切入历史会话（别名 /sessions）"),
@@ -201,6 +202,34 @@ async def _cmd_init(
     return SlashCommandResult(
         handled=True,
         output="正在分析当前工作区并生成/更新 AGENTS.md…",
+        forwarded_prompt=prompt,
+    )
+
+
+async def _cmd_review(
+    runtime: CommandRuntimeProtocol, thread_id: str, arg: str
+) -> SlashCommandResult:
+    del thread_id
+    if not runtime.config.toolsets.subagents_enabled:
+        return SlashCommandResult(
+            handled=True,
+            output=(
+                "当前未启用子代理，无法调用独立只读 `reviewer` 评审器。"
+                "请先在 `~/.luban/config.yaml` 中设置 `toolsets.subagents_enabled: true`"
+                "（或在 Web「⚙ 设置 → 运行与安全」中启用子代理）后重试。"
+            ),
+        )
+    focus_clause = f"\n\n本次重点审查目标：{arg}" if arg else ""
+    prompt = (
+        '请立即调用隔离只读子代理 `reviewer`（`subagent_type="reviewer"`），'
+        "在全新独立上下文中使用 `git_inspect` 与只读文件工具审查当前工作区的未提交变更与相关代码，"
+        "按 Rubric 输出明确结论（`PASS` / `REVISE` / `UNCERTAIN`）、阻塞性缺陷（含 `file:line` 证据）"
+        "及非阻塞优化建议，不要修改任何文件，并将评审结果直接呈现给用户。"
+        f"{focus_clause}"
+    )
+    return SlashCommandResult(
+        handled=True,
+        output="正在委派独立只读评审器 `reviewer` 审查当前工作区变更…",
         forwarded_prompt=prompt,
     )
 
@@ -433,6 +462,7 @@ _CommandFn = Callable[[CommandRuntimeProtocol, str, str], Awaitable[SlashCommand
 
 _BUILTIN_COMMANDS: dict[str, _CommandFn] = {
     "init": _cmd_init,
+    "review": _cmd_review,
     "clear": _cmd_clear,
     "new": _cmd_new,
     "reset": _cmd_new,
