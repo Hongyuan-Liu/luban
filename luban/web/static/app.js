@@ -191,7 +191,7 @@
       const welcome = document.createElement('div');
       welcome.className = 'welcome-card';
       welcome.innerHTML = `
-        <img class="welcome-logo" src="/static/logo.png?v=29" alt="Luban" width="64" height="64" />
+        <img class="welcome-logo" src="/static/logo.png?v=39" alt="Luban" width="64" height="64" />
         <h2 class="welcome-title">${getTimeGreeting()}，今天想一起打造什么？</h2>
         <p class="welcome-sub">输入消息开始对话，或输入 <code>/</code> 呼出命令与技能</p>
       `;
@@ -212,7 +212,7 @@
     const avatar = document.createElement('div');
     avatar.className = 'msg-avatar';
     if (msg.role === 'assistant') {
-      avatar.innerHTML = '<img class="msg-avatar-logo" src="/static/logo.png?v=29" alt="Luban" width="28" height="28" />';
+      avatar.innerHTML = '<img class="msg-avatar-logo" src="/static/logo.png?v=39" alt="Luban" width="28" height="28" />';
     } else {
       avatar.textContent = msg.role === 'user' ? '你' : '!';
     }
