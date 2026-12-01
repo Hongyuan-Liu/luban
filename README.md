@@ -13,7 +13,7 @@
   - **Prompt Cache 守恒**：单会话内冻结上下文、记忆与技能索引，稳定命中高比例缓存；
   - **有界长期记忆与学习反思**：`MEMORY.md` / `USER.md` 字符预算控制、文件锁并发安全、注入扫描，以及零额外调用的 `LearningNudgeMiddleware`（下轮搭便车提醒沉淀用户偏好与项目经验，可配置开关）；
   - **双轨 SQLite 持久化**：LangGraph `AsyncSqliteSaver` 支持 `/undo` / `/retry` / `/compress` 时间旅行，`SessionArchive` 提供 FTS5 零 LLM 调用全文检索与 Token/Cache 遥测；
-  - **安全防线**：高危 Shell 命令正则识别、交互式 `[y/s/a/n/e]` HITL 审批、SSRF 防护 `web_fetch`、可选 MCP 工具加载与正则 `grep` 后端。
+  - **安全防线与有界循环**：高危 Shell 命令正则识别、交互式 `[y/s/a/n/e]` HITL 审批、有界循环预算与连续工具失败熔断（`LoopGuardMiddleware`，中止后自动修补状态保持会话可续接）、独立只读 `reviewer` 子代理（`/review`）、单轮 `runs` 轨迹遥测、SSRF 防护 `web_fetch`、可选 MCP 工具加载与正则 `grep` 后端。
 
 ```mermaid
 flowchart TD
@@ -102,13 +102,13 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 │   ├── memory/                      # 有界策展记忆 (MEMORY.md / USER.md)
 │   ├── skills/                      # SKILL.md 生命周期管理、通用技能包安装器、内置技能
 │   ├── tools/                       # ToolsetRegistry、memory/skill/session_search/web_fetch/MCP
-│   ├── middleware/                  # 冻结上下文、冻结记忆、学习反思提醒、渐进技能、增量归档、非交互拦截
-│   ├── agent/                       # build_hermes_agent、正则 grep 后端、ModelFactory、SubAgents
-│   ├── runtime/                     # 异步流式状态机、HITL 恢复、/resume /undo /retry /compress
+│   ├── middleware/                  # 冻结上下文、冻结记忆、学习反思提醒、循环熔断护栏、渐进技能、增量归档、非交互拦截
+│   ├── agent/                       # build_hermes_agent、正则 grep 后端、ModelFactory、SubAgents (researcher / reviewer)
+│   ├── runtime/                     # 异步流式状态机、有界循环与状态修补、HITL 恢复、/review /resume /undo /retry /compress
 │   ├── web/                         # 本地 FastAPI 服务、统一设置中心（模型/配置/MCP）、零构建前端
 │   │   └── static/                  # index.html / styles.css / logo.png / markdown.js / app.js / sidebar.js / composer.js / inspector.js / providers.js
 │   └── cli/                         # Click CLI、Rich + Prompt Toolkit TUI、交互式会话选择器
-├── tests/                           # 纯离线单元与端到端集成测试（83 用例）
+├── tests/                           # 纯离线单元与端到端集成测试（96 用例）
 ├── docs/                            # 使用手册、演进规划、架构研究文档与 SWE-bench 评测报告
 ├── evals/                           # SWE-bench Lite 双端可复现评测框架
 └── pyproject.toml

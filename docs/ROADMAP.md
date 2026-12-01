@@ -1,7 +1,7 @@
 # Luban (鲁班) 项目现状审查与演进规划
 
 > 更新日期：2026-12-01  
-> 基线版本：`v0.1.0`（已持续合入 Learning Nudge、统一设置中心与 MCP 可视化管理）
+> 基线版本：`v0.1.0`（已持续合入 Learning Nudge、统一设置中心、MCP 管理、有界循环熔断、独立只读 `/review` 与单轮 `runs` 遥测）
 
 ---
 
@@ -19,7 +19,7 @@
   - 前端已模块化拆分为 6 个独立文件：`app.js`、`sidebar.js`、`composer.js`、`inspector.js`、`providers.js`、`markdown.js`。
   - 支持无闪烁 SSE 流式输出、会话重命名/归档/删除、`+` 工作区文件挂载与本机文件上传、模型快切、服务商自定义协议配置（OpenAI 兼容 / Anthropic / Google Gemini）以及安全策略热切换。
 - **工程质量基线**：
-  - `pytest` 83 项单元与集成测试全部通过。
+  - `pytest` 96 项单元与集成测试全部通过。
   - `ruff check` 与 `ruff format --check` 零告警。
   - 前端全部静态 JS 通过 `node --check` 语法检查。
 
@@ -48,7 +48,8 @@
 3. **输入框 `@` 内联文件补全 & 图片多模态**：
    - 在 Web 输入框输入 `@` 时直接弹出工作区文件补全菜单。
    - 支持粘贴/上传截图并透传多模态消息，便于前端调试与报错截图分析。
-4. **单轮耗时与 Token 明细**：每条助手回复底部以轻量单色样式展示本轮耗时与 Token 统计。
+4. ~~**单轮耗时与 Token 明细**~~（✅ 已完成：SQLite 新增 `runs` 轨迹表、新增 `GET /v1/threads/{id}/runs`，Web 回复底部已展示单轮耗时与停止状态）。
+5. ~~**内核可靠性加固（对标 `GEMINI_zh.md`）**~~（✅ 已完成：新增 `LoopConfig` + `LoopGuardMiddleware` 步数/时长/连续失败熔断与状态修补、独立只读 `reviewer` 子代理与 `/review` 命令）。
 
 ### P2｜Agent 能力与生态增强（`v0.3.0`）
 
