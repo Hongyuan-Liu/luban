@@ -120,6 +120,7 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 
 | 文档 | 内容 |
 | --- | --- |
+| [源码实战教程（00–08）](docs/tutorial/00-README.md) | 基于真实 `luban/` 源码的 9 篇工程实战教程（调用链、配置、装配、工具安全、记忆技能、有界运行时、双端交互与从零搭建 Agent 蓝图） |
 | [使用手册](docs/USAGE.md) | 零废话日常使用指南（CLI、Web 模型配置、技能包安装、MCP） |
 | [演进规划](docs/ROADMAP.md) | 当前项目审查结论与 P0–P3 阶段性迭代路线图 |
 | [第 0–5 章架构导读](docs/00-hermes-feature-map.md) | Hermes 工程机制拆解、DeepAgents SDK 映射、Prompt Cache 守恒、自学习闭环与 HITL 踩坑笔记 |
