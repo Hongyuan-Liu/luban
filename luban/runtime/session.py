@@ -210,6 +210,34 @@ class AgentSessionRuntime:
         )
         return self.bundle.approval_policy.approval_mode
 
+    def update_config(
+        self,
+        new_config: HermesConfig,
+        *,
+        sync_approval_mode: bool = False,
+        extra_tools: Sequence[BaseTool] | None = None,
+    ) -> HermesConfig:
+        """Hot-reload the agent graph with an updated behavioral `HermesConfig`."""
+        prev_override = self._approval_mode_override
+        prev_extra_tools = self._extra_tools
+        if sync_approval_mode:
+            self._approval_mode_override = new_config.security.approval_mode
+        if extra_tools is not None:
+            self._extra_tools = tuple(extra_tools)
+        try:
+            new_bundle = self._build_bundle(
+                new_config,
+                self._model_override,
+                previous_bundle=self.bundle,
+            )
+        except Exception:
+            self._approval_mode_override = prev_override
+            self._extra_tools = prev_extra_tools
+            raise
+        self.config = new_config
+        self.bundle = new_bundle
+        return new_config
+
     async def handle_slash_command(self, thread_id: str, raw_input: str) -> SlashCommandResult:
         """Parse and execute a slash command against this runtime."""
         return await dispatch_slash_command(self, thread_id, raw_input)

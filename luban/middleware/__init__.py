@@ -7,6 +7,10 @@ from luban.middleware.context import (
     HermesContextMiddleware,
     HermesContextState,
 )
+from luban.middleware.learning_nudge import (
+    LearningNudgeMiddleware,
+    LearningNudgeState,
+)
 from luban.middleware.memory import (
     HermesMemoryMiddleware,
     HermesMemoryState,
@@ -24,6 +28,8 @@ __all__ = [
     "HermesMemoryMiddleware",
     "HermesMemoryState",
     "HermesSkillsMiddleware",
+    "LearningNudgeMiddleware",
+    "LearningNudgeState",
     "SessionArchiveMiddleware",
     "SessionArchiveState",
 ]

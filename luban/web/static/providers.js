@@ -9,11 +9,16 @@
     google_genai: 'Google Gemini',
   };
 
-  // ---------- Cherry Studio-style Provider & Model Manager ----------
-  async function openProviderStudioModal() {
-    if (!state.providersData) {
-      await loadProviders();
-    }
+  // ---------- Unified Settings Center (Models, Memory & Learning, Runtime & Security, MCP, System & Auth) ----------
+  async function openProviderStudioModal(initialSection = null) {
+    const [, cfgRes, mcpRes] = await Promise.all([
+      state.providersData ? Promise.resolve() : loadProviders(),
+      apiFetch('/v1/config').catch(() => null),
+      apiFetch('/v1/mcp').catch(() => null),
+    ]);
+    let configData = cfgRes;
+    let mcpData = mcpRes;
+
     const studio = document.createElement('div');
     studio.className = 'provider-studio';
     const rail = document.createElement('div');
@@ -26,7 +31,8 @@
     const getProviders = () => state.providersData?.providers || [];
     const getActive = () => state.providersData?.active || {};
 
-    let addingCustom = getProviders().length === 0;
+    // activeSection: 'provider' | 'add-provider' | 'memory' | 'runtime' | 'system'
+    let activeSection = initialSection || (getProviders().length === 0 ? 'add-provider' : 'provider');
     let fetchedResult = null;
     let confirmingDeleteId = null;
 
@@ -38,31 +44,54 @@
       state.selectedProviderId = act.provider_id || getProviders()[0]?.id || null;
     }
 
+    const GENERAL_NAV = [
+      { id: 'memory', label: '记忆与学习' },
+      { id: 'runtime', label: '运行与安全' },
+      { id: 'mcp', label: 'MCP 服务' },
+      { id: 'system', label: '系统与鉴权' },
+    ];
+
     const renderStudio = () => {
       const providers = getProviders();
       const active = getActive();
-      if (!providers.length) addingCustom = true;
+      if (activeSection === 'provider' && !providers.length) activeSection = 'add-provider';
 
-      // Left provider rail (Clean ghost row `+ 添加模型服务` at top, matching AGY sidebar)
-      rail.innerHTML = '<div class="provider-rail-head"></div><div class="provider-rail-list"></div>';
-      const addBtn = document.createElement('button');
-      addBtn.type = 'button';
-      addBtn.className = `provider-add-btn ${addingCustom ? 'active' : ''}`;
-      addBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>添加模型服务</span>';
-      addBtn.onclick = () => {
-        addingCustom = true;
+      // Left navigation rail: Model Services (with inline `+` action) + General Settings
+      rail.innerHTML = '<div class="provider-rail-list" style="padding-top:8px;"></div>';
+      const railList = rail.querySelector('.provider-rail-list');
+
+      const modelHead = document.createElement('div');
+      modelHead.className = 'settings-rail-head';
+      modelHead.innerHTML = `
+        <span class="settings-rail-label" style="padding:0;">模型服务</span>
+        <button type="button" class="settings-rail-add ${activeSection === 'add-provider' ? 'active' : ''}" title="添加模型服务" aria-label="添加模型服务">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+      `;
+      modelHead.querySelector('.settings-rail-add').onclick = () => {
+        activeSection = 'add-provider';
         fetchedResult = null;
+        confirmingDeleteId = null;
         renderStudio();
       };
-      rail.querySelector('.provider-rail-head').appendChild(addBtn);
+      railList.appendChild(modelHead);
 
-      const railList = rail.querySelector('.provider-rail-list');
       if (!providers.length) {
-        railList.innerHTML = '<div class="empty-note">尚未添加模型服务<br/>在右侧新建即可使用</div>';
+        const emptyAdd = document.createElement('button');
+        emptyAdd.type = 'button';
+        emptyAdd.className = `provider-add-btn ${activeSection === 'add-provider' ? 'active' : ''}`;
+        emptyAdd.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>添加模型服务</span>';
+        emptyAdd.onclick = () => {
+          activeSection = 'add-provider';
+          fetchedResult = null;
+          confirmingDeleteId = null;
+          renderStudio();
+        };
+        railList.appendChild(emptyAdd);
       }
       providers.forEach((p) => {
         const item = document.createElement('div');
-        item.className = `provider-item ${!addingCustom && p.id === state.selectedProviderId ? 'selected' : ''}`;
+        item.className = `provider-item ${activeSection === 'provider' && p.id === state.selectedProviderId ? 'selected' : ''}`;
         const isReady = p.api_key_configured || !p.requires_key;
         item.innerHTML = `
           <div class="provider-item-left">
@@ -72,7 +101,7 @@
           ${p.is_active ? '<span class="badge badge-user">当前</span>' : `<span class="badge">${(p.models || []).length}</span>`}
         `;
         item.onclick = () => {
-          addingCustom = false;
+          activeSection = 'provider';
           fetchedResult = null;
           confirmingDeleteId = null;
           state.selectedProviderId = p.id;
@@ -81,11 +110,55 @@
         railList.appendChild(item);
       });
 
+      const sep = document.createElement('div');
+      sep.className = 'settings-rail-sep';
+      railList.appendChild(sep);
+
+      const genLabel = document.createElement('div');
+      genLabel.className = 'settings-rail-label';
+      genLabel.textContent = '通用设置';
+      railList.appendChild(genLabel);
+
+      GENERAL_NAV.forEach((nav) => {
+        const item = document.createElement('div');
+        item.className = `provider-item ${activeSection === nav.id ? 'selected' : ''}`;
+        item.innerHTML = `<span class="provider-name">${MD.escapeHtml(nav.label)}</span>`;
+        item.onclick = () => {
+          activeSection = nav.id;
+          fetchedResult = null;
+          confirmingDeleteId = null;
+          renderStudio();
+        };
+        railList.appendChild(item);
+      });
+
       // Right detail pane
       detail.innerHTML = '';
-      if (addingCustom) {
+      if (activeSection === 'memory') {
+        renderMemorySettingsPane(detail, configData, (nextCfg) => {
+          configData = nextCfg;
+        });
+        return;
+      }
+      if (activeSection === 'runtime') {
+        renderRuntimeSettingsPane(detail, configData, (nextCfg) => {
+          configData = nextCfg;
+        });
+        return;
+      }
+      if (activeSection === 'mcp') {
+        renderMcpSettingsPane(detail, mcpData, (nextMcp) => {
+          mcpData = nextMcp;
+        });
+        return;
+      }
+      if (activeSection === 'system') {
+        renderSystemSettingsPane(detail, configData);
+        return;
+      }
+      if (activeSection === 'add-provider') {
         renderAddCustomProviderPane(detail, async (newId) => {
-          addingCustom = false;
+          activeSection = 'provider';
           state.selectedProviderId = newId;
           renderStudio();
           renderInspector();
@@ -95,7 +168,7 @@
 
       const p = providers.find((x) => x.id === state.selectedProviderId) || providers[0];
       if (!p) {
-        addingCustom = true;
+        activeSection = 'add-provider';
         renderStudio();
         return;
       }
@@ -427,7 +500,7 @@
 
     renderStudio();
     openModal({
-      title: '模型服务商配置',
+      title: '设置',
       bodyEl: studio,
       wide: true,
       footerButtons: [{ label: '完成', cls: 'btn-primary', onClick: closeModal }],
@@ -505,119 +578,656 @@
     };
   }
 
-  function renderSystemTab(container) {
-    const pData = state.providersData;
-    const active = pData?.active || {};
-    const providers = pData?.providers || [];
-    const activeProv = providers.find((p) => p.id === active.provider_id);
-
-    const modelCard = document.createElement('div');
-    modelCard.className = 'card';
-    modelCard.innerHTML = `
-      <div class="card-head">
-        <span class="card-title">当前模型</span>
-        <span class="badge ${active.api_key_configured ? 'badge-user' : 'badge-warn'}">${active.api_key_configured ? '密钥已就绪 ✓' : '未配置密钥'}</span>
+  // ---------- General Settings Panes ----------
+  function renderMemorySettingsPane(container, cfg, onSaved) {
+    if (!cfg) {
+      container.innerHTML = '<div class="empty-note">无法加载配置，请确认后端已重启至最新版本。</div>';
+      return;
+    }
+    const m = cfg.memory || {};
+    container.innerHTML = `
+      <div class="provider-pane-title">记忆与学习</div>
+      <div class="setting-list">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">启用长期记忆</span>
+            <span class="setting-desc">每个新会话首轮冻结加载 MEMORY.md 与 USER.md，守住 Prompt Cache。</span>
+          </div>
+          <div class="setting-control">
+            <label class="setting-toggle">
+              <input type="checkbox" data-cfg="memory.enabled" ${m.enabled !== false ? 'checked' : ''} />
+              <span class="setting-toggle-track"></span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">MEMORY.md 字符上限</span>
+            <span class="setting-desc">项目与环境笔记的硬性预算（默认 2200）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="memory.memory_char_limit" min="200" max="50000" step="100" value="${Number(m.memory_char_limit ?? 2200)}" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">USER.md 字符上限</span>
+            <span class="setting-desc">用户画像与个人偏好的硬性预算（默认 1375）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="memory.user_char_limit" min="200" max="50000" step="100" value="${Number(m.user_char_limit ?? 1375)}" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">学习反思提醒（Learning Nudge）</span>
+            <span class="setting-desc">达到阈值后在下轮对话瞬态提醒模型沉淀用户偏好与项目经验（零额外调用、不破缓存）。</span>
+          </div>
+          <div class="setting-control">
+            <label class="setting-toggle">
+              <input type="checkbox" data-cfg="memory.learning_nudge_enabled" ${m.learning_nudge_enabled !== false ? 'checked' : ''} />
+              <span class="setting-toggle-track"></span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">反思触发间隔（轮数）</span>
+            <span class="setting-desc">距离上次写入记忆/技能经过多少轮后允许提醒（默认 3）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="memory.learning_nudge_interval_turns" min="1" max="50" step="1" value="${Number(m.learning_nudge_interval_turns ?? 3)}" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">最少工具调用次数</span>
+            <span class="setting-desc">窗口内累计工具调用达到该值时触发（设为 0 则纯聊天也会按轮数触发）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="memory.learning_nudge_min_tool_calls" min="0" max="100" step="1" value="${Number(m.learning_nudge_min_tool_calls ?? 5)}" />
+          </div>
+        </div>
       </div>
-      <div class="entry-item">
-        <div class="form-label">${MD.escapeHtml(activeProv ? activeProv.name : '当前端点')}</div>
-        <div class="entry-text inspector-strong">${MD.escapeHtml(active.model_id || state.statusData?.model || '-')}</div>
-        ${active.base_url ? `<div class="inspector-subtext inspector-path">${MD.escapeHtml(active.base_url)}</div>` : ''}
-      </div>
-      <div class="form-row">
-        <select id="quick-model-select" class="select" style="flex:1;"></select>
-        <button id="open-provider-studio-btn" class="btn" style="white-space:nowrap;">管理</button>
+      <div class="form-row" style="margin-top:4px;">
+        <button type="button" class="btn btn-primary" data-act="save-mem-cfg">保存</button>
       </div>
     `;
-    const sel = modelCard.querySelector('#quick-model-select');
-    providers.forEach((p) => {
-      if (!p.models?.length) return;
-      if (!p.api_key_configured && p.requires_key && !p.is_active) return;
-      const group = document.createElement('optgroup');
-      group.label = p.name;
-      p.models.forEach((mid) => {
-        const opt = document.createElement('option');
-        opt.value = `${p.id}::${mid}`;
-        opt.textContent = mid;
-        if (p.id === active.provider_id && mid === active.model_id) opt.selected = true;
-        group.appendChild(opt);
-      });
-      sel.appendChild(group);
-    });
-    sel.onchange = async () => {
-      const [pid, mid] = sel.value.split('::');
-      if (!pid || !mid) return;
+
+    container.querySelector('[data-act="save-mem-cfg"]').onclick = async () => {
+      const payload = {
+        memory: {
+          enabled: container.querySelector('[data-cfg="memory.enabled"]').checked,
+          memory_char_limit: Number(container.querySelector('[data-cfg="memory.memory_char_limit"]').value),
+          user_char_limit: Number(container.querySelector('[data-cfg="memory.user_char_limit"]').value),
+          learning_nudge_enabled: container.querySelector('[data-cfg="memory.learning_nudge_enabled"]').checked,
+          learning_nudge_interval_turns: Number(container.querySelector('[data-cfg="memory.learning_nudge_interval_turns"]').value),
+          learning_nudge_min_tool_calls: Number(container.querySelector('[data-cfg="memory.learning_nudge_min_tool_calls"]').value),
+        },
+      };
       try {
-        const res = await apiFetch(`/v1/providers/${encodeURIComponent(pid)}/activate`, {
-          method: 'POST',
+        const res = await apiFetch('/v1/config', {
+          method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model_id: mid }),
+          body: JSON.stringify(payload),
         });
-        state.providersData = res;
-        toast(res.message || `已切换到 ${mid}`, 'ok');
+        onSaved(res);
+        toast(res.message || '设置已保存', 'ok');
         await refreshAll();
       } catch (err) {
-        toast(err.message, 'err');
-        renderInspector();
+        toast(`保存失败：${err.message}`, 'err');
       }
     };
-    modelCard.querySelector('#open-provider-studio-btn').onclick = openProviderStudioModal;
-    container.appendChild(modelCard);
-
-    const st = state.statusData;
-    if (!st) return;
-    const u = st.usage || {};
-    const statsCard = document.createElement('div');
-    statsCard.className = 'card';
-    statsCard.innerHTML = `
-      <div class="card-head"><span class="card-title">累计用量统计</span><span class="badge">${u.session_count || 0} 个归档段</span></div>
-      <div class="stat-grid">
-        <div class="stat-box"><div class="stat-label">输入 Tokens</div><div class="stat-val">${fmtNum(u.input_tokens)}</div></div>
-        <div class="stat-box"><div class="stat-label">输出 Tokens</div><div class="stat-val">${fmtNum(u.output_tokens)}</div></div>
-        <div class="stat-box"><div class="stat-label">缓存命中 Tokens</div><div class="stat-val">${fmtNum(u.cache_read_tokens)}</div></div>
-        <div class="stat-box"><div class="stat-label">工具调用次数</div><div class="stat-val">${fmtNum(u.tool_call_count)}</div></div>
-      </div>
-    `;
-    container.appendChild(statsCard);
-
-    const cfgCard = document.createElement('div');
-    cfgCard.className = 'card';
-    cfgCard.innerHTML = `
-      <div class="card-head"><span class="card-title">运行时信息</span></div>
-      <div class="entry-item"><div class="form-label">工作区路径</div><div class="entry-text inspector-path">${MD.escapeHtml(st.workspace || '-')}</div></div>
-      <div class="entry-item">
-        <div class="form-label">Shell 安全策略</div>
-        <select id="sys-approval-select" class="select">
-          <option value="deny_dangerous" ${st.approval_mode === 'deny_dangerous' ? 'selected' : ''}>高危拦截（推荐：拦截危险命令）</option>
-          <option value="auto_allow" ${st.approval_mode === 'auto_allow' ? 'selected' : ''}>全部放行（谨慎：自动允许全部命令）</option>
-        </select>
-      </div>
-      <div class="entry-item">
-        <div class="form-label">已启用 Toolsets</div>
-        <div class="chip-list">${(st.enabled_toolsets || []).map((t) => `<span class="chip">${MD.escapeHtml(t)}</span>`).join('')}</div>
-      </div>
-    `;
-    cfgCard.querySelector('#sys-approval-select').onchange = async (e) => {
-      await window.DH.setApprovalMode(e.target.value);
-    };
-    container.appendChild(cfgCard);
-
-    const authCard = document.createElement('div');
-    authCard.className = 'card';
-    const hasToken = Boolean((state.token || '').trim());
-    authCard.innerHTML = `
-      <div class="card-head">
-        <span class="card-title">访问鉴权 (Bearer Token)</span>
-        <button type="button" id="sys-auth-btn" class="btn btn-sm">${hasToken ? '已配置 · 修改' : '配置'}</button>
-      </div>
-      <div class="inspector-subtext">
-        仅在局域网或服务器启动（--host 0.0.0.0）并启用服务端鉴权时需要；纯本机使用保持留空即可。
-      </div>
-    `;
-    authCard.querySelector('#sys-auth-btn').onclick = () => window.DH.openAuthModal();
-    container.appendChild(authCard);
   }
 
+  function renderRuntimeSettingsPane(container, cfg, onSaved) {
+    if (!cfg) {
+      container.innerHTML = '<div class="empty-note">无法加载配置，请确认后端已重启至最新版本。</div>';
+      return;
+    }
+    const sec = cfg.security || {};
+    const ctx = cfg.context || {};
+    const ts = cfg.toolsets || {};
+    const sk = cfg.skills || {};
+    const mode = sec.approval_mode === 'auto_allow' ? 'auto_allow' : 'deny_dangerous';
+
+    container.innerHTML = `
+      <div class="provider-pane-title">运行与安全</div>
+      <div class="setting-list">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">Shell 执行安全策略</span>
+            <span class="setting-desc">保存后立即生效并写入 config.yaml；也可随时在底部输入栏临时切换。</span>
+          </div>
+          <div class="setting-control">
+            <select class="select" data-cfg="security.approval_mode">
+              <option value="deny_dangerous" ${mode === 'deny_dangerous' ? 'selected' : ''}>高危拦截（推荐）</option>
+              <option value="auto_allow" ${mode === 'auto_allow' ? 'selected' : ''}>全部放行（谨慎）</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">启用子代理委派（Subagents）</span>
+            <span class="setting-desc">允许拆分子任务并行研究；纯本地编码场景关闭可提速。</span>
+          </div>
+          <div class="setting-control">
+            <label class="setting-toggle">
+              <input type="checkbox" data-cfg="toolsets.subagents_enabled" ${ts.subagents_enabled !== false ? 'checked' : ''} />
+              <span class="setting-toggle-track"></span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">技能安全扫描</span>
+            <span class="setting-desc">Agent 创建或修改 SKILL.md 时自动执行威胁扫描并在命中时回滚。</span>
+          </div>
+          <div class="setting-control">
+            <label class="setting-toggle">
+              <input type="checkbox" data-cfg="skills.guard_agent_created" ${sk.guard_agent_created !== false ? 'checked' : ''} />
+              <span class="setting-toggle-track"></span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">Shell 命令超时（秒）</span>
+            <span class="setting-desc">单条 Shell 命令最大执行时长（默认 120 秒）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="shell_timeout" min="5" max="1800" step="5" value="${Number(cfg.shell_timeout ?? 120)}" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">自动上下文压缩阈值</span>
+            <span class="setting-desc">上下文窗口占用达到该比例时触发自动摘要压缩（0.2 ~ 0.95，默认 0.5）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="context.auto_compact_threshold" min="0.2" max="0.95" step="0.05" value="${Number(ctx.auto_compact_threshold ?? 0.5)}" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">单文件上下文上限（字符）</span>
+            <span class="setting-desc">工作区上下文文件读取的最大字符数（默认 20000）。</span>
+          </div>
+          <div class="setting-control">
+            <input type="number" class="input" data-cfg="context.max_file_chars" min="1000" max="200000" step="1000" value="${Number(ctx.max_file_chars ?? 20000)}" />
+          </div>
+        </div>
+      </div>
+      <div class="form-row" style="margin-top:4px;">
+        <button type="button" class="btn btn-primary" data-act="save-runtime-cfg">保存</button>
+      </div>
+    `;
+
+    container.querySelector('[data-act="save-runtime-cfg"]').onclick = async () => {
+      const payload = {
+        security: {
+          approval_mode: container.querySelector('[data-cfg="security.approval_mode"]').value,
+        },
+        toolsets: {
+          subagents_enabled: container.querySelector('[data-cfg="toolsets.subagents_enabled"]').checked,
+        },
+        skills: {
+          guard_agent_created: container.querySelector('[data-cfg="skills.guard_agent_created"]').checked,
+        },
+        shell_timeout: Number(container.querySelector('[data-cfg="shell_timeout"]').value),
+        context: {
+          auto_compact_threshold: Number(container.querySelector('[data-cfg="context.auto_compact_threshold"]').value),
+          max_file_chars: Number(container.querySelector('[data-cfg="context.max_file_chars"]').value),
+        },
+      };
+      try {
+        const res = await apiFetch('/v1/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        onSaved(res);
+        toast(res.message || '设置已保存', 'ok');
+        await refreshAll();
+      } catch (err) {
+        toast(`保存失败：${err.message}`, 'err');
+      }
+    };
+  }
+
+  function renderMcpSettingsPane(container, initialMcp, onUpdated) {
+    let mcp = initialMcp;
+    let editing = null; // null | { isNew: boolean, server: {...} }
+    let testResult = null;
+    let confirmingDelName = null;
+
+    const parseKvLines = (raw, sep) => {
+      const out = {};
+      (raw || '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .forEach((line) => {
+          const idx = line.indexOf(sep);
+          if (idx > 0) {
+            const k = line.slice(0, idx).trim();
+            const v = line.slice(idx + sep.length).trim();
+            if (k) out[k] = v;
+          }
+        });
+      return out;
+    };
+
+    const fmtKvLines = (obj, sep) =>
+      Object.entries(obj || {})
+        .map(([k, v]) => `${k}${sep}${v}`)
+        .join('\n');
+
+    const draw = () => {
+      container.innerHTML = '';
+      if (!mcp) {
+        container.innerHTML = '<div class="empty-note">无法加载 MCP 配置，请确认后端已重启至最新版本。</div>';
+        return;
+      }
+
+      const head = document.createElement('div');
+      head.className = 'card-head';
+      head.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="provider-pane-title">MCP 服务</span>
+          <span class="badge">${(mcp.loaded_tools || []).length} 个已加载工具</span>
+        </div>
+        ${editing ? '' : '<button type="button" class="btn" data-act="new-mcp">添加</button>'}
+      `;
+      const newBtn = head.querySelector('[data-act="new-mcp"]');
+      if (newBtn) {
+        newBtn.onclick = () => {
+          editing = {
+            isNew: true,
+            server: {
+              name: '',
+              transport: 'stdio',
+              command: 'npx',
+              args: [],
+              env: {},
+              url: '',
+              headers: {},
+              enabled: true,
+            },
+          };
+          testResult = null;
+          confirmingDelName = null;
+          draw();
+        };
+      }
+      container.appendChild(head);
+
+      // Inline add/edit form
+      if (editing) {
+        const s = editing.server;
+        const form = document.createElement('div');
+        form.className = 'provider-section';
+        form.innerHTML = `
+          <div class="form-row">
+            <div class="provider-field" style="flex:1;">
+              <label class="form-label">服务名称（字母/数字/短横线）</label>
+              <input data-m="name" class="input" ${editing.isNew ? '' : 'disabled'} placeholder="例如：filesystem / github / docs" />
+            </div>
+            <div class="provider-field" style="width:165px;">
+              <label class="form-label">传输协议</label>
+              <select data-m="transport" class="select">
+                <option value="stdio">stdio（本地子进程）</option>
+                <option value="streamable_http">streamable_http</option>
+                <option value="sse">sse</option>
+              </select>
+            </div>
+          </div>
+          <div data-m-box="stdio" class="form-grid" style="gap:10px;">
+            <div class="provider-field">
+              <label class="form-label">启动命令（Command）</label>
+              <input data-m="command" class="input" placeholder="例如：npx 或 uvx 或 python" />
+            </div>
+            <div class="provider-field">
+              <label class="form-label">启动参数（每行一个参数）</label>
+              <textarea data-m="args" class="textarea" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/path/to/dir"></textarea>
+            </div>
+            <div class="provider-field">
+              <label class="form-label">环境变量（可选，每行 KEY=VALUE）</label>
+              <textarea data-m="env" class="textarea" rows="2" placeholder="API_KEY=xxx"></textarea>
+            </div>
+          </div>
+          <div data-m-box="http" class="form-grid" style="gap:10px;display:none;">
+            <div class="provider-field">
+              <label class="form-label">服务地址（URL）</label>
+              <input data-m="url" class="input" placeholder="https://example.com/mcp" />
+            </div>
+            <div class="provider-field">
+              <label class="form-label">请求头（可选，每行 Key: Value）</label>
+              <textarea data-m="headers" class="textarea" rows="2" placeholder="Authorization: Bearer xxx"></textarea>
+            </div>
+          </div>
+          <div class="setting-row" style="padding:6px 0;border-bottom:none;">
+            <span class="setting-title">启用此 MCP 服务</span>
+            <label class="setting-toggle">
+              <input type="checkbox" data-m="enabled" ${s.enabled !== false ? 'checked' : ''} />
+              <span class="setting-toggle-track"></span>
+            </label>
+          </div>
+          <div class="form-row">
+            <button type="button" class="btn btn-primary" data-act="save-mcp">保存</button>
+            <button type="button" class="btn" data-act="test-mcp-form">测试连通性</button>
+            <button type="button" class="btn" data-act="cancel-mcp">取消</button>
+          </div>
+        `;
+
+        const fName = form.querySelector('[data-m="name"]');
+        const fTrans = form.querySelector('[data-m="transport"]');
+        const fCmd = form.querySelector('[data-m="command"]');
+        const fArgs = form.querySelector('[data-m="args"]');
+        const fEnv = form.querySelector('[data-m="env"]');
+        const fUrl = form.querySelector('[data-m="url"]');
+        const fHeaders = form.querySelector('[data-m="headers"]');
+        const fEnabled = form.querySelector('[data-m="enabled"]');
+        const boxStdio = form.querySelector('[data-m-box="stdio"]');
+        const boxHttp = form.querySelector('[data-m-box="http"]');
+
+        fName.value = s.name || '';
+        fTrans.value = s.transport || 'stdio';
+        fCmd.value = s.command || '';
+        fArgs.value = (s.args || []).join('\n');
+        fEnv.value = fmtKvLines(s.env, '=');
+        fUrl.value = s.url || '';
+        fHeaders.value = fmtKvLines(s.headers, ': ');
+
+        const syncTransportUI = () => {
+          const isStdio = fTrans.value === 'stdio';
+          boxStdio.style.display = isStdio ? 'flex' : 'none';
+          boxHttp.style.display = isStdio ? 'none' : 'flex';
+        };
+        fTrans.onchange = syncTransportUI;
+        syncTransportUI();
+
+        const collectPayload = () => ({
+          transport: fTrans.value,
+          command: fCmd.value.trim() || null,
+          args: fArgs.value
+            .split('\n')
+            .map((a) => a.trim())
+            .filter(Boolean),
+          env: parseKvLines(fEnv.value, '='),
+          url: fUrl.value.trim() || null,
+          headers: parseKvLines(fHeaders.value, ':'),
+          enabled: fEnabled.checked,
+        });
+
+        form.querySelector('[data-act="cancel-mcp"]').onclick = () => {
+          editing = null;
+          testResult = null;
+          draw();
+        };
+
+        const testFormBtn = form.querySelector('[data-act="test-mcp-form"]');
+        testFormBtn.onclick = async () => {
+          const srvName = fName.value.trim() || 'preview';
+          testFormBtn.disabled = true;
+          testFormBtn.textContent = '测试中...';
+          try {
+            const res = await apiFetch(`/v1/mcp/${encodeURIComponent(srvName)}/test`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(collectPayload()),
+            });
+            testResult = res;
+            toast(`连通成功（${res.latency_ms}ms），发现 ${res.count} 个工具`, 'ok');
+            draw();
+          } catch (err) {
+            toast(err.message, 'err');
+            testFormBtn.disabled = false;
+            testFormBtn.textContent = '测试连通性';
+          }
+        };
+
+        form.querySelector('[data-act="save-mcp"]').onclick = async () => {
+          const srvName = fName.value.trim();
+          if (!srvName) return toast('请输入 MCP 服务名称', 'err');
+          try {
+            const res = await apiFetch(`/v1/mcp/${encodeURIComponent(srvName)}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(collectPayload()),
+            });
+            mcp = res;
+            onUpdated(res);
+            editing = null;
+            testResult = null;
+            toast(res.warning || res.message || 'MCP 服务已保存', res.warning ? 'info' : 'ok');
+            await refreshAll();
+            draw();
+          } catch (err) {
+            toast(`保存失败：${err.message}`, 'err');
+          }
+        };
+
+        container.appendChild(form);
+      }
+
+      // Test result tools preview
+      if (testResult) {
+        const resBox = document.createElement('div');
+        resBox.className = 'fetched-box';
+        resBox.innerHTML = `
+          <div class="card-head">
+            <span class="form-label" style="margin:0;">${MD.escapeHtml(testResult.name)} 发现 ${testResult.count} 个工具（${testResult.latency_ms}ms）</span>
+            <button type="button" class="btn btn-sm" data-act="close-mcp-test">收起</button>
+          </div>
+          <div class="chip-list">
+            ${(testResult.tools || []).map((t) => `<span class="chip" title="${MD.escapeHtml(t.description || '')}">${MD.escapeHtml(t.name)}</span>`).join('') || '<span class="setting-desc">未暴露任何工具</span>'}
+          </div>
+        `;
+        resBox.querySelector('[data-act="close-mcp-test"]').onclick = () => {
+          testResult = null;
+          draw();
+        };
+        container.appendChild(resBox);
+      }
+
+      // Existing MCP servers list
+      const servers = mcp.servers || [];
+      if (!servers.length && !editing) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-note';
+        empty.textContent = '尚未配置外部 MCP 服务，点击右上角「添加」接入本地 stdio 或远程 HTTP/SSE 服务。';
+        container.appendChild(empty);
+        return;
+      }
+
+      if (servers.length) {
+        const list = document.createElement('div');
+        list.className = 'setting-list';
+        servers.forEach((srv) => {
+          const row = document.createElement('div');
+          row.className = 'setting-row';
+          const endpoint =
+            srv.transport === 'stdio'
+              ? [srv.command, ...(srv.args || [])].filter(Boolean).join(' ')
+              : srv.url || '-';
+          row.innerHTML = `
+            <div class="setting-info" style="flex:1;">
+              <div style="display:flex;align-items:center;gap:7px;">
+                <span class="provider-dot ${srv.enabled ? 'ready' : ''}"></span>
+                <span class="setting-title">${MD.escapeHtml(srv.name)}</span>
+                <span class="badge">${MD.escapeHtml(srv.transport)}</span>
+              </div>
+              <span class="setting-desc" style="word-break:break-all;">${MD.escapeHtml(endpoint)}</span>
+            </div>
+            <div class="setting-control">
+              <label class="setting-toggle" title="${srv.enabled ? '已启用' : '已停用'}">
+                <input type="checkbox" data-act="toggle" ${srv.enabled ? 'checked' : ''} />
+                <span class="setting-toggle-track"></span>
+              </label>
+              <button type="button" class="btn btn-sm model-row-btn" data-act="test">测试</button>
+              <button type="button" class="btn btn-sm model-row-btn" data-act="edit">编辑</button>
+              <button type="button" class="model-row-rm" data-act="del" title="删除">✕</button>
+            </div>
+          `;
+
+          row.querySelector('[data-act="toggle"]').onchange = async (e) => {
+            try {
+              const res = await apiFetch(`/v1/mcp/${encodeURIComponent(srv.name)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  transport: srv.transport,
+                  command: srv.command,
+                  args: srv.args || [],
+                  env: srv.env || {},
+                  url: srv.url,
+                  headers: srv.headers || {},
+                  enabled: e.target.checked,
+                }),
+              });
+              mcp = res;
+              onUpdated(res);
+              toast(res.warning || (e.target.checked ? `已启用 ${srv.name}` : `已停用 ${srv.name}`), res.warning ? 'info' : 'ok');
+              await refreshAll();
+              draw();
+            } catch (err) {
+              toast(`切换失败：${err.message}`, 'err');
+              draw();
+            }
+          };
+
+          const tBtn = row.querySelector('[data-act="test"]');
+          tBtn.onclick = async () => {
+            tBtn.disabled = true;
+            tBtn.textContent = '测试中...';
+            try {
+              const res = await apiFetch(`/v1/mcp/${encodeURIComponent(srv.name)}/test`, { method: 'POST' });
+              testResult = res;
+              toast(`连通成功（${res.latency_ms}ms），发现 ${res.count} 个工具`, 'ok');
+              draw();
+            } catch (err) {
+              toast(err.message, 'err');
+              tBtn.disabled = false;
+              tBtn.textContent = '测试';
+            }
+          };
+
+          row.querySelector('[data-act="edit"]').onclick = () => {
+            editing = { isNew: false, server: { ...srv } };
+            testResult = null;
+            confirmingDelName = null;
+            draw();
+          };
+
+          row.querySelector('[data-act="del"]').onclick = () => {
+            confirmingDelName = srv.name;
+            draw();
+          };
+
+          list.appendChild(row);
+
+          if (confirmingDelName === srv.name) {
+            const bar = document.createElement('div');
+            bar.className = 'inline-confirm-bar';
+            bar.style.margin = '4px 0 8px';
+            bar.innerHTML = `
+              <span class="inline-confirm-text">确定删除 MCP 服务 <strong>「${MD.escapeHtml(srv.name)}」</strong> 吗？</span>
+              <div class="inline-confirm-actions">
+                <button type="button" class="btn btn-sm" data-act="cancel-del">取消</button>
+                <button type="button" class="btn btn-danger btn-sm" data-act="confirm-del">确认删除</button>
+              </div>
+            `;
+            bar.querySelector('[data-act="cancel-del"]').onclick = () => {
+              confirmingDelName = null;
+              draw();
+            };
+            bar.querySelector('[data-act="confirm-del"]').onclick = async () => {
+              try {
+                const res = await apiFetch(`/v1/mcp/${encodeURIComponent(srv.name)}`, { method: 'DELETE' });
+                mcp = res;
+                onUpdated(res);
+                confirmingDelName = null;
+                toast(res.message || `已删除 ${srv.name}`, 'ok');
+                await refreshAll();
+                draw();
+              } catch (err) {
+                toast(`删除失败：${err.message}`, 'err');
+              }
+            };
+            list.appendChild(bar);
+          }
+        });
+        container.appendChild(list);
+      }
+    };
+
+    draw();
+  }
+
+  function renderSystemSettingsPane(container, cfg) {
+    const st = state.statusData || {};
+    const u = st.usage || {};
+    const toolsets = st.enabled_toolsets || cfg?.toolsets?.enabled || [];
+
+    container.innerHTML = `
+      <div class="provider-pane-title">系统与鉴权</div>
+      <div class="provider-section">
+        <div class="provider-field">
+          <label class="form-label">访问鉴权（Gateway Bearer Token）</label>
+          <div class="form-row">
+            <input data-sys="token" class="input" type="password" autocomplete="new-password" placeholder="仅局域网或开启服务端鉴权时填写，本机留空即可" />
+            <button type="button" class="btn btn-primary" data-act="save-token" style="white-space:nowrap;">保存</button>
+          </div>
+        </div>
+      </div>
+      <div class="provider-section">
+        <div class="card-head">
+          <span class="setting-title">累计用量统计</span>
+          <span class="badge">${u.session_count || 0} 个归档段</span>
+        </div>
+        <div class="stat-grid">
+          <div class="stat-box"><div class="stat-label">输入 Tokens</div><div class="stat-val">${fmtNum(u.input_tokens)}</div></div>
+          <div class="stat-box"><div class="stat-label">输出 Tokens</div><div class="stat-val">${fmtNum(u.output_tokens)}</div></div>
+          <div class="stat-box"><div class="stat-label">缓存命中 Tokens</div><div class="stat-val">${fmtNum(u.cache_read_tokens)}</div></div>
+          <div class="stat-box"><div class="stat-label">工具调用次数</div><div class="stat-val">${fmtNum(u.tool_call_count)}</div></div>
+        </div>
+      </div>
+      <div class="provider-section">
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">当前工作区路径</span>
+              <span class="setting-kv-val">${MD.escapeHtml(st.workspace || '-')}</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">配置文件路径</span>
+              <span class="setting-kv-val">${MD.escapeHtml(cfg?.config_path || '~/.luban/config.yaml')}</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">已启用 Toolsets</span>
+              <div class="chip-list" style="margin-top:4px;">${toolsets.map((t) => `<span class="chip">${MD.escapeHtml(t)}</span>`).join('') || '<span class="setting-desc">-</span>'}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const tokenInp = container.querySelector('[data-sys="token"]');
+    tokenInp.value = state.token || '';
+    container.querySelector('[data-act="save-token"]').onclick = async () => {
+      state.token = tokenInp.value.trim();
+      try {
+        localStorage.setItem('dh_bearer_token', state.token);
+      } catch (_) {}
+      await refreshAll();
+      toast(state.token ? 'Token 已更新并重新连接' : '已清空 Token', 'ok');
+    };
+  }
 
   window.DH._openProviderStudioModal = openProviderStudioModal;
-  window.DH._renderSystemTab = renderSystemTab;
 })();

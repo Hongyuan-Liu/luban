@@ -7,11 +7,11 @@
 ## 1. 核心特性
 
 - **极速终端体验（`luban`）**：Rich + Prompt Toolkit 交互式 TUI，支持实时 `/` 斜杠命令与技能补全、Markdown 流式渲染、工具调用折叠时间线、交互式上下键 `/resume` 历史会话选择器、`-c` / `--resume <id>` 一键续接会话，以及双 `Ctrl+C` 快速强制退出。
-- **零构建轻量三栏 Web 工作台（`luban web`）**：干净克制的单色极简界面，内置**自定义协议模型服务配置中心**（支持 OpenAI 兼容 / Anthropic / Google Gemini 协议、远程拉取 `/models`、热切换、`0600` `.env` 安全写密钥），支持无闪烁 SSE 流式对话、会话重命名/归档/删除、`+` 工作区文件挂载与本机上传、安全策略热切换，以及右侧「记忆 / 技能 / 系统」在线管理。
+- **零构建轻量三栏 Web 工作台（`luban web`）**：干净克制的单色极简界面（右侧「记忆 / 技能」工作台默认隐藏、按需展开），内置统一 **「⚙ 设置」中心**（自定义协议模型服务、记忆与学习反思开关、运行与安全策略、**MCP 服务可视化管理与连通性测试**、系统与鉴权），支持无闪烁 SSE 流式对话、会话重命名/归档/删除、`+` 工作区文件挂载与本机上传。
 - **通用技能生态（`luban skills`）**：渐进披露 `SKILL.md` 机制 + 同会话 `/<skill-name>` 热 Pin（不破坏 Prompt Cache），支持 `luban skills install <owner/repo|git_url|本地目录>` 一键导入整个技能包（如 `superpowers`）并通过 `luban skills remove <pack>` 整包卸载。
 - **Hermes 灵魂内核**：
   - **Prompt Cache 守恒**：单会话内冻结上下文、记忆与技能索引，稳定命中高比例缓存；
-  - **有界长期记忆**：`MEMORY.md` / `USER.md` 字符预算控制、文件锁并发安全与注入扫描；
+  - **有界长期记忆与学习反思**：`MEMORY.md` / `USER.md` 字符预算控制、文件锁并发安全、注入扫描，以及零额外调用的 `LearningNudgeMiddleware`（下轮搭便车提醒沉淀用户偏好与项目经验，可配置开关）；
   - **双轨 SQLite 持久化**：LangGraph `AsyncSqliteSaver` 支持 `/undo` / `/retry` / `/compress` 时间旅行，`SessionArchive` 提供 FTS5 零 LLM 调用全文检索与 Token/Cache 遥测；
   - **安全防线**：高危 Shell 命令正则识别、交互式 `[y/s/a/n/e]` HITL 审批、SSRF 防护 `web_fetch`、可选 MCP 工具加载与正则 `grep` 后端。
 
@@ -102,13 +102,13 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 │   ├── memory/                      # 有界策展记忆 (MEMORY.md / USER.md)
 │   ├── skills/                      # SKILL.md 生命周期管理、通用技能包安装器、内置技能
 │   ├── tools/                       # ToolsetRegistry、memory/skill/session_search/web_fetch/MCP
-│   ├── middleware/                  # 冻结上下文、冻结记忆、渐进技能、增量归档、非交互拦截
+│   ├── middleware/                  # 冻结上下文、冻结记忆、学习反思提醒、渐进技能、增量归档、非交互拦截
 │   ├── agent/                       # build_hermes_agent、正则 grep 后端、ModelFactory、SubAgents
 │   ├── runtime/                     # 异步流式状态机、HITL 恢复、/resume /undo /retry /compress
-│   ├── web/                         # 本地 FastAPI 服务、自定义协议模型管理、零构建前端
+│   ├── web/                         # 本地 FastAPI 服务、统一设置中心（模型/配置/MCP）、零构建前端
 │   │   └── static/                  # index.html / styles.css / logo.png / markdown.js / app.js / sidebar.js / composer.js / inspector.js / providers.js
 │   └── cli/                         # Click CLI、Rich + Prompt Toolkit TUI、交互式会话选择器
-├── tests/                           # 纯离线单元与端到端集成测试（81 用例）
+├── tests/                           # 纯离线单元与端到端集成测试（83 用例）
 ├── docs/                            # 使用手册、演进规划、架构研究文档与 SWE-bench 评测报告
 ├── evals/                           # SWE-bench Lite 双端可复现评测框架
 └── pyproject.toml

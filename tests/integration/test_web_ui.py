@@ -318,6 +318,74 @@ def test_web_ui_and_workbench_endpoints_with_auth_and_providers(
                 assert del_res.status_code == 200
                 assert del_res.json()["deleted"] >= 1
                 assert client.get("/v1/threads/web-1", headers=headers).status_code == 404
+
+                # 10. Unified behavioral config GET & PUT (hot-reload + persist to config.yaml)
+                cfg_get = client.get("/v1/config", headers=headers)
+                assert cfg_get.status_code == 200
+                assert cfg_get.json()["memory"]["learning_nudge_enabled"] is True
+
+                cfg_put = client.put(
+                    "/v1/config",
+                    headers=headers,
+                    json={
+                        "memory": {
+                            "learning_nudge_enabled": False,
+                            "learning_nudge_interval_turns": 5,
+                            "learning_nudge_min_tool_calls": 0,
+                        },
+                        "toolsets": {"subagents_enabled": False},
+                        "security": {"approval_mode": "auto_allow"},
+                        "shell_timeout": 90,
+                    },
+                )
+                assert cfg_put.status_code == 200
+                cfg_body = cfg_put.json()
+                assert cfg_body["memory"]["learning_nudge_enabled"] is False
+                assert cfg_body["memory"]["learning_nudge_interval_turns"] == 5
+                assert cfg_body["memory"]["learning_nudge_min_tool_calls"] == 0
+                assert cfg_body["toolsets"]["subagents_enabled"] is False
+                assert cfg_body["security"]["approval_mode"] == "auto_allow"
+                assert cfg_body["shell_timeout"] == 90
+                assert runtime.config.memory.learning_nudge_enabled is False
+                assert runtime.bundle.approval_policy.approval_mode == "auto_allow"
+                saved_yaml = paths.config_file.read_text(encoding="utf-8")
+                assert "learning_nudge_enabled: false" in saved_yaml
+                assert "shell_timeout: 90" in saved_yaml
+
+                # 11. MCP Servers CRUD + validation + persistence
+                mcp_list = client.get("/v1/mcp", headers=headers)
+                assert mcp_list.status_code == 200
+                assert mcp_list.json()["servers"] == []
+
+                # Invalid stdio without command returns 400
+                bad_mcp = client.put(
+                    "/v1/mcp/bad-srv",
+                    headers=headers,
+                    json={"transport": "stdio", "enabled": True},
+                )
+                assert bad_mcp.status_code == 400
+
+                # Valid disabled MCP server persists cleanly without spawning a subprocess
+                ok_mcp = client.put(
+                    "/v1/mcp/docs",
+                    headers=headers,
+                    json={
+                        "transport": "streamable_http",
+                        "url": "http://127.0.0.1:9997/mcp",
+                        "headers": {"X-Test": "1"},
+                        "enabled": False,
+                    },
+                )
+                assert ok_mcp.status_code == 200
+                assert any(s["name"] == "docs" for s in ok_mcp.json()["servers"])
+                assert "docs" in runtime.config.mcp_servers
+                assert "http://127.0.0.1:9997/mcp" in paths.config_file.read_text(encoding="utf-8")
+
+                del_mcp = client.delete("/v1/mcp/docs", headers=headers)
+                assert del_mcp.status_code == 200
+                assert del_mcp.json()["servers"] == []
+                assert "docs" not in runtime.config.mcp_servers
+                assert client.delete("/v1/mcp/docs", headers=headers).status_code == 404
                 assert client.delete("/v1/threads/web-1", headers=headers).status_code == 404
             finally:
                 runtime.close()

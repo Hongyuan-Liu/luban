@@ -7,9 +7,8 @@
   function renderInspector() {
     const body = $('inspector-body');
     body.innerHTML = '';
-    if (state.activeTab === 'memory') renderMemoryTab(body);
-    else if (state.activeTab === 'skills') renderSkillsTab(body);
-    else if (state.activeTab === 'system') window.DH.renderSystemTab(body);
+    if (state.activeTab === 'skills') renderSkillsTab(body);
+    else renderMemoryTab(body);
   }
 
   function renderMemoryTab(container) {

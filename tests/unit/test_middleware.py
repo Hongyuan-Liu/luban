@@ -486,3 +486,100 @@ def test_middleware_stack_private_state_and_create_agent_integration(tmp_path: P
     hits = archive.search_discover("Turn")
     assert len(hits) == 1
     archive.close()
+
+
+def test_learning_nudge_middleware_counts_injects_transient_and_resets() -> None:
+    from luban.middleware import LearningNudgeMiddleware
+
+    mw = LearningNudgeMiddleware(interval_turns=2, min_tool_calls=2)
+
+    # Tool call step increments tool_calls_in_window
+    upd = mw.after_model(
+        {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "c1", "name": "read_file", "args": {}},
+                        {"id": "c2", "name": "grep", "args": {}},
+                    ],
+                )
+            ]
+        },
+        runtime=None,  # type: ignore[arg-type]
+    )
+    assert upd == {"tool_calls_in_window": 2, "pending_learning_nudge": False}
+
+    # Turn 1 end: below interval_turns=2
+    upd2 = mw.after_model(
+        {
+            "messages": [AIMessage(content="Done turn 1")],
+            "turns_since_learning": 0,
+            "tool_calls_in_window": 2,
+        },
+        runtime=None,  # type: ignore[arg-type]
+    )
+    assert upd2 == {"turns_since_learning": 1, "pending_learning_nudge": False}
+
+    # Turn 2 end: meets both thresholds -> arms pending_learning_nudge and resets counters
+    upd3 = mw.after_model(
+        {
+            "messages": [AIMessage(content="Done turn 2")],
+            "turns_since_learning": 1,
+            "tool_calls_in_window": 2,
+        },
+        runtime=None,  # type: ignore[arg-type]
+    )
+    assert upd3 == {
+        "turns_since_learning": 0,
+        "tool_calls_in_window": 0,
+        "pending_learning_nudge": True,
+    }
+
+    # Next turn wrap_model_call injects transient HumanMessage without touching system_message
+    seen: list[Any] = []
+    req = _make_model_request(
+        messages=[HumanMessage(content="Next question")],
+        system_message=SystemMessage(content="Frozen system"),
+        state={"pending_learning_nudge": True},
+    )
+    mw.wrap_model_call(req, lambda r: (seen.append(r), r)[1])  # type: ignore[arg-type, return-value]
+    assert len(seen) == 1
+    assert seen[0].system_message.content == "Frozen system"
+    assert len(seen[0].messages) == 2
+    assert seen[0].messages[-1].additional_kwargs.get("lc_source") == "learning_nudge"
+    assert "target='user'" in str(seen[0].messages[-1].content)
+    assert "target='memory'" in str(seen[0].messages[-1].content)
+
+    # Calling memory tool immediately resets counters and disarms pending flag
+    upd_reset = mw.after_model(
+        {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "m1", "name": "memory", "args": {"action": "add"}}],
+                )
+            ],
+            "turns_since_learning": 2,
+            "tool_calls_in_window": 4,
+            "pending_learning_nudge": True,
+        },
+        runtime=None,  # type: ignore[arg-type]
+    )
+    assert upd_reset == {
+        "turns_since_learning": 0,
+        "tool_calls_in_window": 0,
+        "pending_learning_nudge": False,
+    }
+
+
+def test_learning_nudge_config_toggle_defaults() -> None:
+    from luban.config import HermesConfig
+
+    cfg_default = HermesConfig()
+    assert cfg_default.memory.learning_nudge_enabled is True
+    assert cfg_default.memory.learning_nudge_interval_turns == 3
+    assert cfg_default.memory.learning_nudge_min_tool_calls == 5
+
+    cfg_off = HermesConfig(memory={"learning_nudge_enabled": False})  # type: ignore[arg-type]
+    assert cfg_off.memory.learning_nudge_enabled is False

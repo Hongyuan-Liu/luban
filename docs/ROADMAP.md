@@ -1,7 +1,7 @@
 # Luban (鲁班) 项目现状审查与演进规划
 
-> 更新日期：2026-11-27  
-> 基线版本：`v0.1.0`
+> 更新日期：2026-12-01  
+> 基线版本：`v0.1.0`（已持续合入 Learning Nudge、统一设置中心与 MCP 可视化管理）
 
 ---
 
@@ -19,7 +19,7 @@
   - 前端已模块化拆分为 6 个独立文件：`app.js`、`sidebar.js`、`composer.js`、`inspector.js`、`providers.js`、`markdown.js`。
   - 支持无闪烁 SSE 流式输出、会话重命名/归档/删除、`+` 工作区文件挂载与本机文件上传、模型快切、服务商自定义协议配置（OpenAI 兼容 / Anthropic / Google Gemini）以及安全策略热切换。
 - **工程质量基线**：
-  - `pytest` 81 项单元与集成测试全部通过。
+  - `pytest` 83 项单元与集成测试全部通过。
   - `ruff check` 与 `ruff format --check` 零告警。
   - 前端全部静态 JS 通过 `node --check` 语法检查。
 
@@ -53,7 +53,7 @@
 ### P2｜Agent 能力与生态增强（`v0.3.0`）
 
 1. **内置高频工程技能包**：在 `luban/skills/defaults/` 下补充 4~5 个开箱即用技能（如 `code-review`、`bug-triage`、`test-writer`、`git-commit`、`refactor-plan`）。
-2. **MCP 服务可视化管理**：在右侧「系统」面板或独立弹窗中支持查看、增删与测试 MCP Server 连通性（对接 `luban/tools/mcp_loader.py`）。
+2. ~~**MCP 服务可视化管理**~~（✅ 已提前完成：Web「⚙ 设置 → MCP 服务」支持 `stdio`/`streamable_http`/`sse` 增删改、行内启停、连通性测试与运行时热重载）。
 3. **动态工作区切换**：支持在 Web 顶栏或 CLI 快捷切换当前项目工作区目录，无需重启 `luban web`。
 
 ### P3｜工程化与质量护城河（持续建设）

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -14,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from luban.config import (
+    MCPServerConfig,
     ModelConfig,
     load_config,
     load_env_secrets,
@@ -30,6 +33,7 @@ from luban.skills import (
     read_skill_across_dirs,
 )
 from luban.storage import SessionArchive
+from luban.tools.mcp_loader import MCPLoader, build_mcp_connections
 from luban.web.providers import (
     ProviderProtocol,
     ProviderStore,
@@ -39,6 +43,7 @@ from luban.web.providers import (
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+_MCP_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 _STATIC_MIME: dict[str, str] = {
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
@@ -61,6 +66,65 @@ class SecurityModeUpdateRequest(BaseModel):
     """Payload for `PUT /v1/security`."""
 
     approval_mode: Literal["deny_dangerous", "auto_allow"]
+
+
+class MemorySettingsUpdate(BaseModel):
+    """Partial update for `memory` config section."""
+
+    enabled: bool | None = None
+    memory_char_limit: int | None = Field(default=None, ge=200, le=50_000)
+    user_char_limit: int | None = Field(default=None, ge=200, le=50_000)
+    learning_nudge_enabled: bool | None = None
+    learning_nudge_interval_turns: int | None = Field(default=None, ge=1, le=50)
+    learning_nudge_min_tool_calls: int | None = Field(default=None, ge=0, le=100)
+
+
+class ContextSettingsUpdate(BaseModel):
+    """Partial update for `context` config section."""
+
+    max_file_chars: int | None = Field(default=None, ge=1000, le=200_000)
+    auto_compact_threshold: float | None = Field(default=None, ge=0.2, le=0.95)
+
+
+class SkillsSettingsUpdate(BaseModel):
+    """Partial update for `skills` config section."""
+
+    guard_agent_created: bool | None = None
+
+
+class SecuritySettingsUpdate(BaseModel):
+    """Partial update for `security` config section."""
+
+    approval_mode: Literal["deny_dangerous", "auto_allow"] | None = None
+
+
+class ToolsetsSettingsUpdate(BaseModel):
+    """Partial update for `toolsets` config section."""
+
+    subagents_enabled: bool | None = None
+
+
+class ConfigUpdateRequest(BaseModel):
+    """Payload for `PUT /v1/config` (non-secret behavioral settings)."""
+
+    memory: MemorySettingsUpdate | None = None
+    context: ContextSettingsUpdate | None = None
+    skills: SkillsSettingsUpdate | None = None
+    security: SecuritySettingsUpdate | None = None
+    toolsets: ToolsetsSettingsUpdate | None = None
+    shell_timeout: int | None = Field(default=None, ge=5, le=1800)
+
+
+class MCPServerUpsertRequest(BaseModel):
+    """Payload for `PUT /v1/mcp/{name}` and optional override for `POST /v1/mcp/{name}/test`."""
+
+    transport: Literal["stdio", "streamable_http", "sse"] = "stdio"
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
 
 
 class MemoryReplaceRequest(BaseModel):
@@ -225,6 +289,60 @@ def _memory_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
     }
 
 
+def _mcp_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    cfg = runtime.config
+    servers = [
+        {"name": name, **srv.model_dump(mode="json")}
+        for name, srv in sorted(cfg.mcp_servers.items())
+    ]
+    loaded_tools = [getattr(t, "name", str(t)) for t in runtime._extra_tools]
+    enabled_set = set(cfg.toolsets.enabled)
+    return {
+        "mcp_toolset_enabled": ("mcp" in enabled_set or "full" in enabled_set),
+        "servers": servers,
+        "loaded_tools": loaded_tools,
+    }
+
+
+def _build_mcp_server_config(name: str, req: MCPServerUpsertRequest) -> MCPServerConfig:
+    cleaned_cmd = req.command.strip() if req.command else None
+    cleaned_url = req.url.strip() if req.url else None
+    srv = MCPServerConfig(
+        transport=req.transport,
+        command=cleaned_cmd,
+        args=[a.strip() for a in req.args if a.strip()],
+        env={k.strip(): v for k, v in req.env.items() if k.strip()},
+        url=cleaned_url,
+        headers={k.strip(): v for k, v in req.headers.items() if k.strip()},
+        enabled=req.enabled,
+    )
+    # Validate required transport fields even if currently toggled disabled
+    build_mcp_connections({name: srv.model_copy(update={"enabled": True})})
+    return srv
+
+
+def _config_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    cfg = runtime.config
+    return {
+        "memory": cfg.memory.model_dump(mode="json"),
+        "context": cfg.context.model_dump(mode="json"),
+        "skills": {
+            "guard_agent_created": cfg.skills.guard_agent_created,
+            "extra_dirs": list(cfg.skills.extra_dirs),
+            "disabled": list(cfg.skills.disabled),
+        },
+        "security": {
+            "approval_mode": runtime.bundle.approval_policy.approval_mode,
+        },
+        "toolsets": {
+            "enabled": list(cfg.toolsets.enabled),
+            "subagents_enabled": cfg.toolsets.subagents_enabled,
+        },
+        "shell_timeout": cfg.shell_timeout,
+        "config_path": str(runtime.paths.config_file),
+    }
+
+
 def _model_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
     paths = runtime.paths
     model_cfg = runtime.config.model
@@ -322,6 +440,179 @@ def mount_web_ui(
         return {
             "approval_mode": active_mode,
             "message": f"安全策略已切换为：{label}",
+        }
+
+    @app.get("/v1/config", dependencies=auth_dep)
+    async def get_runtime_config() -> dict[str, Any]:
+        return _config_payload(runtime)
+
+    @app.put("/v1/config", dependencies=auth_dep)
+    async def update_runtime_config(req: ConfigUpdateRequest) -> dict[str, Any]:
+        cfg = runtime.config
+        updates: dict[str, Any] = {}
+        sync_approval = False
+
+        if req.memory is not None:
+            mem_patch = req.memory.model_dump(exclude_none=True)
+            if mem_patch:
+                updates["memory"] = cfg.memory.model_copy(update=mem_patch)
+        if req.context is not None:
+            ctx_patch = req.context.model_dump(exclude_none=True)
+            if ctx_patch:
+                updates["context"] = cfg.context.model_copy(update=ctx_patch)
+        if req.skills is not None:
+            skills_patch = req.skills.model_dump(exclude_none=True)
+            if skills_patch:
+                updates["skills"] = cfg.skills.model_copy(update=skills_patch)
+        if req.security is not None:
+            sec_patch = req.security.model_dump(exclude_none=True)
+            if sec_patch:
+                updates["security"] = cfg.security.model_copy(update=sec_patch)
+                sync_approval = "approval_mode" in sec_patch
+        if req.toolsets is not None:
+            ts_patch = req.toolsets.model_dump(exclude_none=True)
+            if ts_patch:
+                updates["toolsets"] = cfg.toolsets.model_copy(update=ts_patch)
+        if req.shell_timeout is not None:
+            updates["shell_timeout"] = req.shell_timeout
+
+        if not updates:
+            return {"message": "配置未变更", **_config_payload(runtime)}
+
+        new_cfg = cfg.model_copy(update=updates)
+        try:
+            runtime.update_config(new_cfg, sync_approval_mode=sync_approval)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"配置热生效失败：{exc}",
+            ) from exc
+
+        try:
+            persisted = load_config(runtime.paths).model_copy(update=updates)
+            save_config(runtime.paths, persisted)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"配置已热生效，但写入配置文件失败：{exc}",
+            ) from exc
+
+        return {"message": "设置已保存并生效", **_config_payload(runtime)}
+
+    async def _apply_mcp_servers(
+        new_servers: dict[str, MCPServerConfig],
+    ) -> str | None:
+        """Persist `new_servers` to config.yaml and hot-reload MCP tools into `runtime`."""
+        cfg = runtime.config
+        enabled_toolsets = list(cfg.toolsets.enabled)
+        has_enabled = any(s.enabled for s in new_servers.values())
+        if has_enabled and "mcp" not in enabled_toolsets and "full" not in enabled_toolsets:
+            enabled_toolsets.append("mcp")
+        new_toolsets = cfg.toolsets.model_copy(update={"enabled": enabled_toolsets})
+        new_cfg = cfg.model_copy(update={"mcp_servers": new_servers, "toolsets": new_toolsets})
+
+        persisted = load_config(runtime.paths).model_copy(
+            update={"mcp_servers": new_servers, "toolsets": new_toolsets}
+        )
+        save_config(runtime.paths, persisted)
+
+        warning: str | None = None
+        loaded_tools: list[Any] = []
+        if has_enabled:
+            try:
+                async with MCPLoader(new_servers) as loader:
+                    loaded_tools = list(await asyncio.wait_for(loader.load_tools(), timeout=15.0))
+            except Exception as exc:  # noqa: BLE001 - keep saved config even if MCP server offline
+                warning = f"配置已保存，但热加载 MCP 工具失败：{exc}"
+        runtime.update_config(new_cfg, extra_tools=loaded_tools)
+        return warning
+
+    @app.get("/v1/mcp", dependencies=auth_dep)
+    async def list_mcp_servers() -> dict[str, Any]:
+        return _mcp_payload(runtime)
+
+    @app.put("/v1/mcp/{name}", dependencies=auth_dep)
+    async def upsert_mcp_server(name: str, req: MCPServerUpsertRequest) -> dict[str, Any]:
+        cleaned = name.strip()
+        if not _MCP_NAME_RE.match(cleaned):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="MCP 服务名称仅支持字母、数字、下划线和短横线（1-48 字符，以字母或数字开头）。",
+            )
+        try:
+            srv_cfg = _build_mcp_server_config(cleaned, req)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        new_servers = {**runtime.config.mcp_servers, cleaned: srv_cfg}
+        warning = await _apply_mcp_servers(new_servers)
+        return {
+            "message": f"已保存 MCP 服务 {cleaned}",
+            "warning": warning,
+            **_mcp_payload(runtime),
+        }
+
+    @app.delete("/v1/mcp/{name}", dependencies=auth_dep)
+    async def delete_mcp_server(name: str) -> dict[str, Any]:
+        cleaned = name.strip()
+        if cleaned not in runtime.config.mcp_servers:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"MCP server '{cleaned}' not found.",
+            )
+        new_servers = {k: v for k, v in runtime.config.mcp_servers.items() if k != cleaned}
+        warning = await _apply_mcp_servers(new_servers)
+        return {
+            "message": f"已删除 MCP 服务 {cleaned}",
+            "warning": warning,
+            **_mcp_payload(runtime),
+        }
+
+    @app.post("/v1/mcp/{name}/test", dependencies=auth_dep)
+    async def test_mcp_server(
+        name: str,
+        req: MCPServerUpsertRequest | None = None,
+    ) -> dict[str, Any]:
+        cleaned = name.strip()
+        if req is not None:
+            try:
+                srv_cfg = _build_mcp_server_config(cleaned, req).model_copy(
+                    update={"enabled": True}
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+                ) from exc
+        else:
+            existing = runtime.config.mcp_servers.get(cleaned)
+            if existing is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"MCP server '{cleaned}' not found.",
+                )
+            srv_cfg = existing.model_copy(update={"enabled": True})
+
+        t0 = time.monotonic()
+        try:
+            async with MCPLoader({cleaned: srv_cfg}) as loader:
+                tools = await asyncio.wait_for(loader.load_tools(), timeout=15.0)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"连接 MCP 服务失败：{exc}",
+            ) from exc
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "name": cleaned,
+            "count": len(tools),
+            "latency_ms": latency_ms,
+            "tools": [
+                {
+                    "name": getattr(t, "name", str(t)),
+                    "description": (getattr(t, "description", "") or "")[:160],
+                }
+                for t in tools
+            ],
         }
 
     @app.get("/v1/workspace/files", dependencies=auth_dep)

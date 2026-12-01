@@ -27,11 +27,14 @@ class ContextConfig(BaseModel):
 
 
 class MemoryConfig(BaseModel):
-    """Curated MEMORY.md / USER.md character budgets."""
+    """Curated MEMORY.md / USER.md character budgets and learning nudge settings."""
 
     memory_char_limit: int = 2200
     user_char_limit: int = 1375
     enabled: bool = True
+    learning_nudge_enabled: bool = True
+    learning_nudge_interval_turns: int = Field(default=3, ge=1)
+    learning_nudge_min_tool_calls: int = Field(default=5, ge=0)
 
 
 class SkillsConfig(BaseModel):

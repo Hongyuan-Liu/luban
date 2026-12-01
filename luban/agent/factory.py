@@ -34,6 +34,7 @@ from luban.middleware import (
     HermesContextMiddleware,
     HermesMemoryMiddleware,
     HermesSkillsMiddleware,
+    LearningNudgeMiddleware,
     SessionArchiveMiddleware,
 )
 from luban.security import ApprovalPolicy
@@ -230,6 +231,13 @@ def build_hermes_agent(
                 user_char_limit=config.memory.user_char_limit,
             )
         )
+        if config.memory.learning_nudge_enabled:
+            middlewares.append(
+                LearningNudgeMiddleware(
+                    interval_turns=config.memory.learning_nudge_interval_turns,
+                    min_tool_calls=config.memory.learning_nudge_min_tool_calls,
+                )
+            )
     middlewares.append(
         SessionArchiveMiddleware(
             archive,
