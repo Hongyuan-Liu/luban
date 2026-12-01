@@ -22,6 +22,7 @@ BUILTIN_SLASH_CATALOG: tuple[tuple[str, str], ...] = (
     ("/new", "归档当前段并开启新上下文线程（别名 /reset）"),
     ("/resume", "交互式选择并切入历史会话（别名 /sessions）"),
     ("/model", "查看或交互式热切换模型（别名 /models）"),
+    ("/mode", "切换 Shell 安全策略（高危审批 / 高危拦截 / 全部放行）"),
     ("/compact", "压缩当前对话历史，可选附带聚焦说明（别名 /compress）"),
     ("/context", "查看当前上下文窗口、消息数与记忆占用拆解"),
     ("/usage", "查看当前会话与历史累计 Token 与缓存命中率（别名 /cost）"),
@@ -81,6 +82,7 @@ class CommandRuntimeProtocol(Protocol):
 
     def rotate_session_thread(self, thread_id: str) -> str: ...
     def switch_model(self, model_spec: str) -> str: ...
+    def set_approval_mode(self, mode: Any) -> str: ...
     def discover_skills(self) -> list[dict[str, str]]: ...
     def cancel_turn(self, thread_id: str) -> bool: ...
     def current_model_name(self) -> str: ...
@@ -451,6 +453,62 @@ async def _cmd_stop(
     return SlashCommandResult(handled=True, output=msg)
 
 
+_APPROVAL_MODE_ALIASES: dict[str, str] = {
+    "prompt": "prompt",
+    "ask": "prompt",
+    "高危审批": "prompt",
+    "deny_dangerous": "deny_dangerous",
+    "deny": "deny_dangerous",
+    "高危拦截": "deny_dangerous",
+    "auto_allow": "auto_allow",
+    "yolo": "auto_allow",
+    "allow": "auto_allow",
+    "全部放行": "auto_allow",
+}
+
+_APPROVAL_MODE_LABELS: dict[str, str] = {
+    "prompt": "高危审批 (prompt)",
+    "deny_dangerous": "高危拦截 (deny_dangerous)",
+    "auto_allow": "全部放行 (auto_allow)",
+}
+
+
+async def _cmd_mode(
+    runtime: CommandRuntimeProtocol, thread_id: str, arg: str
+) -> SlashCommandResult:
+    del thread_id
+    bundle = getattr(runtime, "bundle", None)
+    current = (
+        bundle.approval_policy.approval_mode
+        if bundle is not None
+        else runtime.config.security.approval_mode
+    )
+    if not arg:
+        return SlashCommandResult(
+            handled=True,
+            output=(
+                f"当前安全策略：{_APPROVAL_MODE_LABELS.get(current, current)}\n"
+                "可用模式：`/mode prompt`（高危审批） | `/mode deny_dangerous`（高危拦截） | `/mode auto_allow`（全部放行）"
+            ),
+        )
+    target = _APPROVAL_MODE_ALIASES.get(arg.strip().lower()) or _APPROVAL_MODE_ALIASES.get(
+        arg.strip()
+    )
+    if target is None:
+        return SlashCommandResult(
+            handled=True,
+            output=(
+                f"不支持的模式：{arg}\n"
+                "可选：prompt（高危审批） / deny_dangerous（高危拦截） / auto_allow（全部放行，别名 yolo）"
+            ),
+        )
+    applied = runtime.set_approval_mode(target)
+    return SlashCommandResult(
+        handled=True,
+        output=f"已切换安全策略：{_APPROVAL_MODE_LABELS.get(applied, applied)}",
+    )
+
+
 async def _cmd_help(
     runtime: CommandRuntimeProtocol, thread_id: str, arg: str
 ) -> SlashCommandResult:
@@ -468,6 +526,8 @@ _BUILTIN_COMMANDS: dict[str, _CommandFn] = {
     "reset": _cmd_new,
     "resume": _cmd_resume,
     "sessions": _cmd_resume,
+    "mode": _cmd_mode,
+    "security": _cmd_mode,
     "model": _cmd_model,
     "models": _cmd_model,
     "skills": _cmd_skills,

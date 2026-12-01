@@ -142,11 +142,27 @@ async def run_repl(
                         "output_tokens": totals.output_tokens,
                     }
 
+                _mode_cycle: tuple[Literal["prompt", "deny_dangerous", "auto_allow"], ...] = (
+                    "prompt",
+                    "deny_dangerous",
+                    "auto_allow",
+                )
+
+                def _cycle_mode() -> str:
+                    cur = runtime.bundle.approval_policy.approval_mode
+                    idx = _mode_cycle.index(cur) if cur in _mode_cycle else 0
+                    nxt = _mode_cycle[(idx + 1) % len(_mode_cycle)]
+                    applied = runtime.set_approval_mode(nxt)
+                    with contextlib.suppress(OSError):
+                        save_config(paths, runtime.config)
+                    return applied
+
                 tui = TerminalUI(
                     history_file=paths.home / "cli_history",
                     workspace_dir=workspace_dir,
                     get_status=_status_snapshot,
                     get_skills=lambda: cached_skills,
+                    on_cycle_mode=_cycle_mode,
                 )
                 tui.render_banner()
                 if thread_id is not None:
@@ -256,6 +272,23 @@ async def run_repl(
                     tui.render_resumed_session(
                         chosen, transcript[1] if transcript is not None else []
                     )
+                    continue
+
+                if stripped.lower() in {"/mode", "/security"} and tui is not None:
+                    cur_mode = runtime.bundle.approval_policy.approval_mode
+                    chosen_mode = await tui.select_approval_mode(current_mode=cur_mode)
+                    if chosen_mode is None:
+                        tui.on_status("已取消切换安全策略。")
+                        continue
+                    applied = runtime.set_approval_mode(chosen_mode)  # type: ignore[arg-type]
+                    with contextlib.suppress(OSError):
+                        save_config(paths, runtime.config)
+                    mode_names = {
+                        "prompt": "高危审批 (prompt)",
+                        "deny_dangerous": "高危拦截 (deny_dangerous)",
+                        "auto_allow": "全部放行 (auto_allow)",
+                    }
+                    tui.on_status(f"已切换 Shell 安全策略：{mode_names.get(applied, applied)}")
                     continue
 
                 if stripped.lower() in {"/model", "/models"} and tui is not None:
@@ -399,7 +432,12 @@ async def run_repl(
                         elif isinstance(event, StatusNotice):
                             tui.on_status(event.message)
                         elif isinstance(event, TurnCompleted):
-                            tui.on_turn_completed(event.final_text)
+                            tui.on_turn_completed(
+                                event.final_text,
+                                latency_ms=event.latency_ms,
+                                tool_calls=event.tool_calls,
+                                stop_reason=event.stop_reason,
+                            )
                         elif isinstance(event, TurnError):
                             tui.on_error(event.error)
                         return
