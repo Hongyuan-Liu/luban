@@ -59,6 +59,43 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
     INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
 END;
+
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    session_id TEXT,
+    source TEXT NOT NULL,
+    model TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    stop_reason TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_thread_started ON runs(thread_id, started_at DESC);
+"""
+
+RUN_SELECT_SQL = """
+SELECT
+    run_id,
+    thread_id,
+    session_id,
+    source,
+    model,
+    started_at,
+    ended_at,
+    latency_ms,
+    stop_reason,
+    input_tokens,
+    output_tokens,
+    cache_read_tokens,
+    tool_calls,
+    error_message
+FROM runs
 """
 
 SESSION_SELECT_SQL = """
@@ -79,6 +116,26 @@ SELECT
     (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id) AS message_count
 FROM sessions s
 """
+
+
+@dataclass(frozen=True, slots=True)
+class ArchivedRun:
+    """Observability telemetry for a single agent turn execution."""
+
+    run_id: str
+    thread_id: str
+    session_id: str | None
+    source: str
+    model: str
+    started_at: str
+    ended_at: str
+    latency_ms: int
+    stop_reason: str
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    tool_calls: int
+    error_message: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +253,26 @@ def row_to_message(row: sqlite3.Row) -> ArchivedMessage:
         tool_name=row["tool_name"],
         message_uid=row["message_uid"],
         created_at=row["created_at"],
+    )
+
+
+def row_to_run(row: sqlite3.Row) -> ArchivedRun:
+    """Convert a SQLite row into an ``ArchivedRun``."""
+    return ArchivedRun(
+        run_id=row["run_id"],
+        thread_id=row["thread_id"],
+        session_id=row["session_id"],
+        source=row["source"],
+        model=row["model"],
+        started_at=row["started_at"],
+        ended_at=row["ended_at"],
+        latency_ms=int(row["latency_ms"]),
+        stop_reason=row["stop_reason"],
+        input_tokens=int(row["input_tokens"]),
+        output_tokens=int(row["output_tokens"]),
+        cache_read_tokens=int(row["cache_read_tokens"]),
+        tool_calls=int(row["tool_calls"]),
+        error_message=row["error_message"],
     )
 
 

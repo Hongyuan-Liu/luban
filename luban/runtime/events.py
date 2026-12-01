@@ -63,6 +63,10 @@ class TurnCompleted:
 
     thread_id: str
     final_text: str
+    run_id: str = ""
+    latency_ms: int = 0
+    stop_reason: str = "completed"
+    tool_calls: int = 0
 
 
 @dataclass(frozen=True, slots=True)

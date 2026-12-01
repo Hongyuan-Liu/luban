@@ -5,6 +5,7 @@ from __future__ import annotations
 from luban.storage.checkpointer import open_checkpointer
 from luban.storage.session_archive import (
     ArchivedMessage,
+    ArchivedRun,
     ArchivedSession,
     DiscoveryHit,
     ScrollWindow,
@@ -14,6 +15,7 @@ from luban.storage.session_archive import (
 
 __all__ = [
     "ArchivedMessage",
+    "ArchivedRun",
     "ArchivedSession",
     "DiscoveryHit",
     "ScrollWindow",

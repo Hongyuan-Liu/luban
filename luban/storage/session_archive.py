@@ -7,10 +7,13 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
+from luban.config import redact_secrets
 from luban.storage.models import (
+    RUN_SELECT_SQL,
     SCHEMA_SQL,
     SESSION_SELECT_SQL,
     ArchivedMessage,
+    ArchivedRun,
     ArchivedSession,
     DiscoveryHit,
     ScrollWindow,
@@ -18,6 +21,7 @@ from luban.storage.models import (
     is_compaction_message,
     resolve_lineage_root,
     row_to_message,
+    row_to_run,
     row_to_session,
     sanitize_fts5_query,
     slice_around_message,
@@ -25,6 +29,7 @@ from luban.storage.models import (
 
 __all__ = [
     "ArchivedMessage",
+    "ArchivedRun",
     "ArchivedSession",
     "DiscoveryHit",
     "ScrollWindow",
@@ -231,6 +236,106 @@ class SessionArchive:
                 """,
                 (input_tokens, output_tokens, cache_read_tokens, tool_calls, session_id),
             )
+
+    def record_run(
+        self,
+        run_id: str,
+        thread_id: str,
+        *,
+        session_id: str | None = None,
+        source: str = "cli",
+        model: str = "",
+        started_at: str | None = None,
+        ended_at: str | None = None,
+        latency_ms: int = 0,
+        stop_reason: str = "completed",
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        tool_calls: int = 0,
+        error_message: str | None = None,
+    ) -> ArchivedRun:
+        """Persist per-turn observability metadata, redacting secrets in ``error_message``."""
+        now = _utc_now()
+        started = started_at or now
+        ended = ended_at or now
+        sanitized_error = redact_secrets(error_message) if error_message is not None else None
+        clamped_latency = max(0, int(latency_ms))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO runs (
+                    run_id,
+                    thread_id,
+                    session_id,
+                    source,
+                    model,
+                    started_at,
+                    ended_at,
+                    latency_ms,
+                    stop_reason,
+                    input_tokens,
+                    output_tokens,
+                    cache_read_tokens,
+                    tool_calls,
+                    error_message
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    thread_id,
+                    session_id,
+                    source,
+                    model,
+                    started,
+                    ended,
+                    clamped_latency,
+                    stop_reason,
+                    int(input_tokens),
+                    int(output_tokens),
+                    int(cache_read_tokens),
+                    int(tool_calls),
+                    sanitized_error,
+                ),
+            )
+            row = self._conn.execute(
+                f"{RUN_SELECT_SQL} WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            assert row is not None
+            return row_to_run(row)
+
+    def list_runs(
+        self,
+        *,
+        thread_id: str | None = None,
+        limit: int = 20,
+    ) -> list[ArchivedRun]:
+        """Return newest-first archived run rows, optionally filtered by ``thread_id``."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            if thread_id is not None:
+                rows = self._conn.execute(
+                    f"""
+                    {RUN_SELECT_SQL}
+                    WHERE thread_id = ?
+                    ORDER BY started_at DESC, rowid DESC
+                    LIMIT ?
+                    """,
+                    (thread_id, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    f"""
+                    {RUN_SELECT_SQL}
+                    ORDER BY started_at DESC, rowid DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            return [row_to_run(row) for row in rows]
 
     def get_usage_totals(self, session_id: str | None = None) -> UsageTotals:
         """Return aggregated token and tool-call totals for one or all sessions."""
@@ -559,6 +664,10 @@ class SessionArchive:
             self._conn.execute(
                 f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({placeholders})",
                 seg_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM runs WHERE thread_id = ?",
+                (cleaned,),
             )
             cur = self._conn.execute(
                 "DELETE FROM sessions WHERE thread_id = ?",
