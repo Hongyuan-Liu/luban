@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import time
 from collections.abc import Callable, Iterable
@@ -20,17 +21,17 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import Style
 from rich.box import ROUNDED
 from rich.console import Console
-from rich.live import Live
 from rich.markdown import Markdown
 from rich.markup import escape as escape_markup
 from rich.panel import Panel
-from rich.rule import Rule
-from rich.spinner import Spinner
 from rich.text import Text
 
 from luban.cli.input_expander import list_workspace_paths
 from luban.runtime import ApprovalDecision, ApprovalRequired
 from luban.runtime.commands import BUILTIN_SLASH_CATALOG
+
+PROMPT_PAUSED = "__LUBAN_PROMPT_PAUSED__"
+_SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
 _BUILTIN_SLASH_ITEMS: tuple[tuple[str, str], ...] = BUILTIN_SLASH_CATALOG
 
@@ -111,6 +112,8 @@ _PROMPT_STYLE = Style.from_dict(
         "bottom-toolbar.brand": "bg:#111318 bold #f8fafc",
         "bottom-toolbar.model": "bg:#111318 bold #e2e8f0",
         "bottom-toolbar.dim": "bg:#111318 #64748b",
+        "bottom-toolbar.busy": "bg:#111318 bold #7dd3fc",
+        "bottom-toolbar.queue": "bg:#111318 #fbbf24",
         "bottom-toolbar.key": "bold #e2e8f0",
         "mode-prompt": "bg:#111318 bold #10b981",
         "mode-deny": "bg:#111318 bold #f59e0b",
@@ -274,14 +277,20 @@ class TerminalUI:
         get_status: Callable[[], dict[str, Any]],
         get_skills: Callable[[], list[dict[str, str]]],
         on_cycle_mode: Callable[[], str] | None = None,
+        get_queued: Callable[[], list[str]] | None = None,
+        on_pop_queued: Callable[[], str | None] | None = None,
+        on_cancel_turn: Callable[[], bool] | None = None,
     ) -> None:
-        self.console = Console()
+        self.console = Console(force_terminal=True)
         self._workspace_dir = workspace_dir
         self._workspace_label = _shorten_path(workspace_dir)
         self._git_branch = _detect_git_branch(workspace_dir)
         self._get_status = get_status
         self._get_skills = get_skills
         self._on_cycle_mode = on_cycle_mode
+        self._get_queued = get_queued
+        self._on_pop_queued = on_pop_queued
+        self._on_cancel_turn = on_cancel_turn
         history_file.parent.mkdir(parents=True, exist_ok=True)
         kb = KeyBindings()
 
@@ -295,6 +304,35 @@ class TerminalUI:
                 self._on_cycle_mode()
                 event.app.invalidate()
 
+        @kb.add(
+            "up",
+            filter=Condition(
+                lambda: (
+                    not self._session.default_buffer.text
+                    and self._on_pop_queued is not None
+                    and bool(self._get_queued() if self._get_queued is not None else ())
+                )
+            ),
+        )
+        def _pop_last_queued_to_editor(event: Any) -> None:
+            if self._on_pop_queued is None:
+                return
+            popped = self._on_pop_queued()
+            if popped is not None:
+                buf = event.app.current_buffer
+                buf.text = popped
+                buf.cursor_position = len(popped)
+                event.app.invalidate()
+
+        @kb.add(
+            "c-c",
+            filter=Condition(lambda: self._busy and self._on_cancel_turn is not None),
+        )
+        def _cancel_active_turn(event: Any) -> None:
+            if self._on_cancel_turn is not None:
+                self._on_cancel_turn()
+                event.app.invalidate()
+
         self._session: PromptSession[str] = PromptSession(
             history=FileHistory(str(history_file)),
             completer=LubanSlashCompleter(get_skills, workspace_dir=workspace_dir),
@@ -302,10 +340,26 @@ class TerminalUI:
             key_bindings=kb,
             style=_PROMPT_STYLE,
             bottom_toolbar=self._render_toolbar,
+            refresh_interval=0.15,
         )
-        self._live: Live | None = None
+        self._approval_session: PromptSession[str] = PromptSession(style=_PROMPT_STYLE)
         self._stream_buf: list[str] = []
         self._active_tools: dict[str, tuple[str, str, float]] = {}
+        self._last_status_message: str | None = None
+        self._busy = False
+        self._turn_started_at = 0.0
+        self._stream_chars = 0
+        self._prompt_active = False
+        self._prompt_released = asyncio.Event()
+        self._prompt_released.set()
+        self._approval_done = asyncio.Event()
+        self._approval_done.set()
+        self._saved_draft = ""
+
+    def _invalidate(self) -> None:
+        app = getattr(self._session, "app", None)
+        if app is not None and app.is_running:
+            app.invalidate()
 
     def _render_toolbar(self) -> HTML:
         st = self._get_status()
@@ -319,13 +373,55 @@ class TerminalUI:
         if self._git_branch:
             br = self._git_branch if len(self._git_branch) <= 22 else f"{self._git_branch[:19]}..."
             branch_part = f" ({br})"
-        return HTML(
+        base_line = (
             f" <{mode_cls}>{mode_icon} {html.escape(mode_label)}</{mode_cls}>"
             f" <bottom-toolbar.dim>(Shift+Tab)</bottom-toolbar.dim>"
             f"  │  <bottom-toolbar.model>{html.escape(model)}</bottom-toolbar.model>"
             f"  │  {html.escape(self._workspace_label)}{html.escape(branch_part)}"
             f"  │  <bottom-toolbar.dim>↑{in_tok} ↓{out_tok}</bottom-toolbar.dim> "
         )
+
+        queued = self._get_queued() if self._get_queued is not None else []
+        if not self._busy and not queued:
+            return HTML(base_line)
+
+        activity_parts: list[str] = []
+        if self._busy:
+            frame = _SPINNER_FRAMES[int(time.monotonic() * 8) % len(_SPINNER_FRAMES)]
+            elapsed = max(0.0, time.monotonic() - self._turn_started_at)
+            if self._active_tools:
+                _, (t_name, t_args, t_start) = next(reversed(self._active_tools.items()))
+                t_elapsed = max(0.0, time.monotonic() - t_start)
+                detail = (
+                    f" {t_args[:42]}..." if len(t_args) > 45 else (f" {t_args}" if t_args else "")
+                )
+                activity_parts.append(
+                    f"<bottom-toolbar.busy>{frame} {html.escape(t_name)}{html.escape(detail)}</bottom-toolbar.busy>"
+                    f" <bottom-toolbar.dim>({t_elapsed:.1f}s)</bottom-toolbar.dim>"
+                )
+            elif self._stream_chars > 0:
+                activity_parts.append(
+                    f"<bottom-toolbar.busy>{frame} 正在回复...</bottom-toolbar.busy>"
+                    f" <bottom-toolbar.dim>({elapsed:.1f}s · {self._stream_chars} 字)</bottom-toolbar.dim>"
+                )
+            else:
+                activity_parts.append(
+                    f"<bottom-toolbar.busy>{frame} 思考中...</bottom-toolbar.busy>"
+                    f" <bottom-toolbar.dim>({elapsed:.1f}s)</bottom-toolbar.dim>"
+                )
+        if queued:
+            preview = " ".join(queued[-1].strip().splitlines())
+            if len(preview) > 36:
+                preview = f"{preview[:33]}..."
+            activity_parts.append(
+                f"<bottom-toolbar.queue>排队({len(queued)}): {html.escape(preview)}</bottom-toolbar.queue>"
+                f" <bottom-toolbar.dim>(↑编辑)</bottom-toolbar.dim>"
+            )
+        if self._busy:
+            activity_parts.append("<bottom-toolbar.dim>Ctrl+C 取消</bottom-toolbar.dim>")
+
+        top_line = " " + "  │  ".join(activity_parts) + " "
+        return HTML(f"{top_line}\n{base_line}")
 
     def render_banner(self) -> None:
         """Print the pure gradient wordmark; hints live in input placeholder and status bar."""
@@ -342,75 +438,100 @@ class TerminalUI:
         self.render_banner()
 
     async def prompt_user(self) -> str:
-        """Display the framed `❯` prompt with live `/` autocomplete and history."""
-        self.console.print(Rule(style="#1e293b"))
-        return await self._session.prompt_async(
-            HTML("<prompt-glyph>❯ </prompt-glyph>"),
-            placeholder=HTML(
+        """Display the persistent `❯` prompt with live `/` autocomplete, history, and draft restore."""
+        await self._approval_done.wait()
+        draft = self._saved_draft
+        self._saved_draft = ""
+        self._prompt_active = True
+        self._prompt_released.clear()
+
+        def _placeholder() -> HTML:
+            if self._busy:
+                return HTML(
+                    "<prompt-placeholder>任务执行中，可继续输入排队下一条（空行 ↑ 编辑队尾 · Ctrl+C 取消）</prompt-placeholder>"
+                )
+            return HTML(
                 "<prompt-placeholder>输入消息，或 / 命令 · @ 引用文件 · ! 执行 Shell</prompt-placeholder>"
-            ),
-        )
+            )
+
+        try:
+            return await self._session.prompt_async(
+                HTML("<prompt-glyph>❯ </prompt-glyph>"),
+                default=draft,
+                placeholder=_placeholder,
+            )
+        finally:
+            self._prompt_active = False
+            self._prompt_released.set()
+
+    def on_user_queued(self, text: str, position: int) -> None:
+        """Print a subtle echo above the prompt when a follow-up message is queued."""
+        preview = " ".join(text.strip().splitlines())
+        if len(preview) > 100:
+            preview = f"{preview[:97]}..."
+        line = Text()
+        line.append(f"  ↳ 已加入队列 (#{position}) ", style="bold #fbbf24")
+        line.append(preview, style="dim #cbd5e1")
+        self.console.print(line)
+        self._invalidate()
 
     def start_turn(self) -> None:
-        """Start the animated thinking spinner before the first delta or tool call."""
+        """Mark the UI busy so the bottom toolbar renders the live progress spinner."""
         self._stream_buf.clear()
         self._active_tools.clear()
-        self._last_status_message: str | None = None
-        self._start_live(
-            Spinner("dots", text=Text(" 思考中...", style="dim #94a3b8"), style="#cbd5e1")
-        )
-
-    def _start_live(self, renderable: Any) -> None:
-        self.stop_live()
-        self._live = Live(
-            renderable,
-            console=self.console,
-            refresh_per_second=12,
-            transient=True,
-        )
-        self._live.start()
+        self._last_status_message = None
+        self._busy = True
+        self._turn_started_at = time.monotonic()
+        self._stream_chars = 0
+        self._invalidate()
 
     def stop_live(self) -> None:
-        if self._live is not None:
-            self._live.stop()
-            self._live = None
+        """Clear busy spinner state and refresh the bottom toolbar."""
+        self._busy = False
+        self._active_tools.clear()
+        self._invalidate()
 
     def flush_stream_markdown(self) -> None:
-        """Commit any buffered streamed Markdown to the scrollback."""
-        self.stop_live()
+        """Commit any buffered streamed Markdown to the scrollback above the prompt."""
         text = "".join(self._stream_buf).strip()
         self._stream_buf.clear()
         if text:
             self.console.print(Markdown(text))
+        self._invalidate()
 
     def on_text_delta(self, delta: str) -> None:
         self._stream_buf.append(delta)
-        rendered = Markdown("".join(self._stream_buf))
-        if self._live is None:
-            self._live = Live(
-                rendered,
-                console=self.console,
-                refresh_per_second=12,
-                transient=True,
-            )
-            self._live.start()
-        else:
-            self._live.update(rendered)
+        self._stream_chars += len(delta)
+        # Incrementally flush complete Markdown blocks separated by blank lines
+        # once any fenced code block is balanced, keeping output responsive without Live().
+        combined = "".join(self._stream_buf)
+        parts = combined.split("\n\n")
+        if len(parts) > 1:
+            flushed: list[str] = []
+            acc: list[str] = []
+            fence_count = 0
+            for seg in parts[:-1]:
+                acc.append(seg)
+                fence_count += seg.count("```")
+                if fence_count % 2 == 0:
+                    flushed.append("\n\n".join(acc))
+                    acc.clear()
+            if flushed:
+                remainder = "\n\n".join([*acc, parts[-1]])
+                self._stream_buf = [remainder] if remainder else []
+                chunk = "\n\n".join(flushed).strip()
+                if chunk:
+                    self.console.print(Markdown(chunk))
+        self._invalidate()
 
     def on_tool_start(self, call_id: str, name: str, args: dict[str, Any]) -> None:
         self.flush_stream_markdown()
         compact = _format_args_compact(args)
         key = call_id or f"{name}:{len(self._active_tools)}"
         self._active_tools[key] = (name, compact, time.monotonic())
-        label = Text()
-        label.append(" ● ", style="bold #cbd5e1")
-        label.append(name, style="bold #f8fafc")
-        if compact:
-            label.append(f"  {compact}", style="dim #94a3b8")
-        self._start_live(Spinner("dots", text=label, style="#cbd5e1"))
+        self._invalidate()
 
     def on_tool_result(self, call_id: str, name: str, content: str) -> None:
-        self.stop_live()
         meta = self._active_tools.pop(call_id, None)
         if meta is None:
             for k in list(self._active_tools):
@@ -433,11 +554,13 @@ class TerminalUI:
         self.console.print(line)
         if preview:
             self.console.print(Text(f"    └ {preview}", style="dim #64748b"))
+        self._invalidate()
 
     def on_status(self, message: str) -> None:
         self.flush_stream_markdown()
         self._last_status_message = message.strip()
         self.console.print(Text(f"  ℹ {message}", style="#38bdf8"))
+        self._invalidate()
 
     def on_turn_completed(
         self,
@@ -450,10 +573,10 @@ class TerminalUI:
         if self._stream_buf:
             self.flush_stream_markdown()
         else:
-            self.stop_live()
             cleaned = final_text.strip()
-            if cleaned and cleaned != getattr(self, "_last_status_message", None):
+            if cleaned and cleaned != self._last_status_message:
                 self.console.print(Markdown(cleaned))
+        self.stop_live()
 
         meta_parts: list[str] = []
         lat_str = _format_latency(latency_ms)
@@ -467,9 +590,11 @@ class TerminalUI:
         if meta_parts:
             footer = Text(f"  ─ {' · '.join(meta_parts)}", style="dim #64748b")
             self.console.print(footer)
+        self._invalidate()
 
     def on_error(self, message: str) -> None:
         self.flush_stream_markdown()
+        self.stop_live()
         self.console.print(
             Panel(
                 Text(message, style="#fca5a5"),
@@ -479,6 +604,7 @@ class TerminalUI:
                 padding=(0, 1),
             )
         )
+        self._invalidate()
 
     def print_command_output(self, output: str) -> None:
         self.console.print(
@@ -720,53 +846,64 @@ class TerminalUI:
                 self.console.print(line)
 
     async def prompt_approval(self, req: ApprovalRequired) -> ApprovalDecision:
-        """Render a rich amber approval card for dangerous shell commands."""
+        """Render a rich amber approval card, temporarily pausing the main prompt if active."""
         self.flush_stream_markdown()
-        body = Text()
-        body.append(f"$ {req.command}\n", style="bold #fde68a")
-        if req.description and req.description.strip() != req.command:
-            body.append(f"{req.description.strip()}\n", style="dim #cbd5e1")
-        body.append(
-            "\n[y] 本次允许   [s] 本会话允许   [a] 永久允许   [n] 拒绝   [e] 编辑命令",
-            style="#94a3b8",
-        )
-        self.console.print(
-            Panel(
-                body,
-                title="[bold #f59e0b]⚠ 高危命令审批[/]",
-                border_style="#f59e0b",
-                box=ROUNDED,
-                padding=(0, 2),
-            )
-        )
+        self._approval_done.clear()
         try:
-            raw = await self._session.prompt_async(
-                HTML("<prompt-glyph>审批 [y/s/a/n/e] ❯ </prompt-glyph>")
+            if self._prompt_active:
+                self._saved_draft = self._session.default_buffer.text
+                app = getattr(self._session, "app", None)
+                if app is not None and app.is_running:
+                    app.exit(result=PROMPT_PAUSED)
+                await self._prompt_released.wait()
+
+            body = Text()
+            body.append(f"$ {req.command}\n", style="bold #fde68a")
+            if req.description and req.description.strip() != req.command:
+                body.append(f"{req.description.strip()}\n", style="dim #cbd5e1")
+            body.append(
+                "\n[y] 本次允许   [s] 本会话允许   [a] 永久允许   [n] 拒绝   [e] 编辑命令",
+                style="#94a3b8",
             )
-        except (EOFError, KeyboardInterrupt):
-            return ApprovalDecision(decision="reject", reason="用户取消审批。")
-
-        choice = raw.strip().lower()
-        if choice in {"y", "yes", "allow"}:
-            return ApprovalDecision(decision="approve")
-        if choice in {"s", "session"}:
-            return ApprovalDecision(decision="approve_session")
-        if choice in {"a", "always", "perm", "permanent"}:
-            return ApprovalDecision(decision="approve_permanent")
-        if choice in {"e", "edit"}:
+            self.console.print(
+                Panel(
+                    body,
+                    title="[bold #f59e0b]⚠ 高危命令审批[/]",
+                    border_style="#f59e0b",
+                    box=ROUNDED,
+                    padding=(0, 2),
+                )
+            )
             try:
-                edited = (
-                    await self._session.prompt_async(
-                        HTML("<prompt-glyph>编辑命令 ❯ </prompt-glyph>"),
-                        default=req.command,
-                    )
-                ).strip()
+                raw = await self._approval_session.prompt_async(
+                    HTML("<prompt-glyph>审批 [y/s/a/n/e] ❯ </prompt-glyph>")
+                )
             except (EOFError, KeyboardInterrupt):
-                return ApprovalDecision(decision="reject", reason="用户取消编辑。")
-            if edited:
-                return ApprovalDecision(decision="edit", edited_command=edited)
-            return ApprovalDecision(decision="reject", reason="编辑后的命令为空。")
-        return ApprovalDecision(decision="reject", reason="用户拒绝执行。")
+                return ApprovalDecision(decision="reject", reason="用户取消审批。")
+
+            choice = raw.strip().lower()
+            if choice in {"y", "yes", "allow"}:
+                return ApprovalDecision(decision="approve")
+            if choice in {"s", "session"}:
+                return ApprovalDecision(decision="approve_session")
+            if choice in {"a", "always", "perm", "permanent"}:
+                return ApprovalDecision(decision="approve_permanent")
+            if choice in {"e", "edit"}:
+                try:
+                    edited = (
+                        await self._approval_session.prompt_async(
+                            HTML("<prompt-glyph>编辑命令 ❯ </prompt-glyph>"),
+                            default=req.command,
+                        )
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    return ApprovalDecision(decision="reject", reason="用户取消编辑。")
+                if edited:
+                    return ApprovalDecision(decision="edit", edited_command=edited)
+                return ApprovalDecision(decision="reject", reason="编辑后的命令为空。")
+            return ApprovalDecision(decision="reject", reason="用户拒绝执行。")
+        finally:
+            self._approval_done.set()
 
 
-__all__ = ["LubanSlashCompleter", "TerminalUI"]
+__all__ = ["PROMPT_PAUSED", "LubanSlashCompleter", "TerminalUI"]

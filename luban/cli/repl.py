@@ -8,12 +8,14 @@ import os
 import signal
 import sys
 import uuid
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
 import click
 from langchain_core.language_models.chat_models import BaseChatModel
+from prompt_toolkit.patch_stdout import patch_stdout
 
 from luban.cli.commands import open_mcp_tools
 from luban.cli.input_expander import (
@@ -21,7 +23,7 @@ from luban.cli.input_expander import (
     format_shell_context,
     run_local_shell,
 )
-from luban.cli.tui import TerminalUI
+from luban.cli.tui import PROMPT_PAUSED, TerminalUI
 from luban.config import LubanConfig, LubanPaths, ProviderStore, save_config
 from luban.runtime import (
     AgentSessionRuntime,
@@ -127,6 +129,29 @@ async def run_repl(
         )
         try:
             tui: TerminalUI | None = None
+            cached_skills: list[dict[str, str]] = []
+            queued_inputs: deque[str] = deque()
+            queue_event = asyncio.Event()
+            active_turn_task: asyncio.Task[Any] | None = None
+            worker_busy = False
+            cancel_requested_for_turn = False
+
+            def _cancel_active_turn() -> bool:
+                nonlocal cancel_requested_for_turn
+                if active_turn_task is None or active_turn_task.done():
+                    return False
+                if cancel_requested_for_turn:
+                    if tui is not None:
+                        tui.stop_live()
+                    click.echo("\n[强制退出]", err=True)
+                    os._exit(130)
+                cancel_requested_for_turn = True
+                runtime.cancel_turn(current_thread_id)
+                active_turn_task.cancel()
+                if tui is not None:
+                    tui.on_status("正在取消当前轮次…（若卡在工具执行中，再按一次 Ctrl+C 强制退出）")
+                return True
+
             if use_rich_tui:
                 cached_skills = runtime.discover_skills()
 
@@ -162,6 +187,9 @@ async def run_repl(
                     get_status=_status_snapshot,
                     get_skills=lambda: cached_skills,
                     on_cycle_mode=_cycle_mode,
+                    get_queued=lambda: list(queued_inputs),
+                    on_pop_queued=lambda: queued_inputs.pop() if queued_inputs else None,
+                    on_cancel_turn=_cancel_active_turn,
                 )
                 tui.render_banner()
                 if not runtime.is_model_configured:
@@ -187,69 +215,17 @@ async def run_repl(
                     f"thread={current_thread_id}). Type /help for commands or /exit to quit."
                 )
 
-            while True:
-                try:
-                    raw = await tui.prompt_user() if tui is not None else input_fn("\nluban> ")
-                except EOFError:
-                    if tui is not None:
-                        tui.print_goodbye(current_thread_id)
-                    else:
-                        emit_line(
-                            f"Goodbye. Resume with: luban -c  or  luban --resume {current_thread_id}"
-                        )
-                    break
-                except KeyboardInterrupt:
-                    if tui is not None:
-                        tui.on_status("已中断。输入 /exit 或按 Ctrl+D 退出。")
-                    else:
-                        emit_line("\nInterrupted. Use /exit or /quit to exit.")
-                    continue
-
-                stripped = raw.strip()
-                if not stripped:
-                    continue
-                if stripped.lower() in _EXIT_COMMANDS:
-                    if tui is not None:
-                        tui.print_goodbye(current_thread_id)
-                    else:
-                        emit_line(
-                            f"Goodbye. Resume with: luban -c  or  luban --resume {current_thread_id}"
-                        )
-                    break
-
-                # `!command` — execute local shell command and attach output to next turn context
-                if stripped.startswith("!"):
-                    shell_cmd = stripped[1:].strip()
-                    if not shell_cmd:
-                        msg = "用法：!<Shell命令>（如 !git status、!pytest -q）"
-                        if tui is not None:
-                            tui.print_command_output(msg)
-                        else:
-                            emit_line(msg)
-                        continue
-                    exit_code, shell_out = await run_local_shell(
-                        shell_cmd,
-                        workspace_dir,
-                        timeout=config.shell_timeout,
-                    )
-                    pending_shell_contexts.append(
-                        format_shell_context(shell_cmd, exit_code, shell_out)
-                    )
-                    if len(pending_shell_contexts) > 3:
-                        pending_shell_contexts[:] = pending_shell_contexts[-3:]
-                    if tui is not None:
-                        tui.render_shell_result(shell_cmd, exit_code, shell_out)
-                    else:
-                        emit_line(f"$ {shell_cmd} (exit {exit_code})")
-                        if shell_out:
-                            emit_line(shell_out)
-                    continue
-
-                if stripped.lower() in {"/resume", "/sessions"} and tui is not None:
+            async def _handle_picker_command(stripped: str) -> bool:
+                """Handle interactive TUI picker commands on the foreground stdin."""
+                nonlocal current_thread_id, cached_skills
+                if tui is None:
+                    return False
+                lower = stripped.lower()
+                if lower in {"/resume", "/sessions"}:
                     sessions = list_resumable_sessions(runtime.session_archive, limit=15)
                     if not sessions:
                         tui.print_command_output("暂无可恢复的历史会话。")
-                        continue
+                        return True
                     picker_items: list[tuple[Any, str]] = []
                     for sess in sessions:
                         label = (sess.title or "").strip()
@@ -267,7 +243,7 @@ async def run_repl(
                     )
                     if chosen is None:
                         tui.on_status("已取消恢复会话。")
-                        continue
+                        return True
                     current_thread_id = chosen.thread_id
                     pending_pinned_skills.clear()
                     pending_shell_contexts.clear()
@@ -276,14 +252,14 @@ async def run_repl(
                     tui.render_resumed_session(
                         chosen, transcript[1] if transcript is not None else []
                     )
-                    continue
+                    return True
 
-                if stripped.lower() in {"/mode", "/security"} and tui is not None:
+                if lower in {"/mode", "/security"}:
                     cur_mode = runtime.bundle.approval_policy.approval_mode
                     chosen_mode = await tui.select_approval_mode(current_mode=cur_mode)
                     if chosen_mode is None:
                         tui.on_status("已取消切换安全策略。")
-                        continue
+                        return True
                     applied = runtime.set_approval_mode(chosen_mode)  # type: ignore[arg-type]
                     with contextlib.suppress(OSError):
                         save_config(paths, runtime.config)
@@ -293,9 +269,9 @@ async def run_repl(
                         "auto_allow": "全部放行 (auto_allow)",
                     }
                     tui.on_status(f"已切换 Shell 安全策略：{mode_names.get(applied, applied)}")
-                    continue
+                    return True
 
-                if stripped.lower() in {"/model", "/models"} and tui is not None:
+                if lower in {"/model", "/models"}:
                     store = ProviderStore(paths.home / "providers.json")
                     providers = store.list_providers(runtime.config.model)
                     model_items: list[dict[str, Any]] = []
@@ -319,7 +295,7 @@ async def run_repl(
                     )
                     if chosen_model is None:
                         tui.on_status("已取消切换模型。")
-                        continue
+                        return True
                     try:
                         updated_model = runtime.config.model.model_copy(
                             update={
@@ -335,7 +311,42 @@ async def run_repl(
                         )
                     except Exception as exc:  # noqa: BLE001
                         tui.on_error(f"切换模型失败：{exc}")
-                    continue
+                    return True
+
+                return False
+
+            async def _execute_input(stripped: str) -> None:
+                """Execute a single shell escape, slash command, or agent turn."""
+                nonlocal current_thread_id, cached_skills
+                nonlocal active_turn_task, cancel_requested_for_turn
+
+                # `!command` — execute local shell command and attach output to next turn context
+                if stripped.startswith("!"):
+                    shell_cmd = stripped[1:].strip()
+                    if not shell_cmd:
+                        msg = "用法：!<Shell命令>（如 !git status、!pytest -q）"
+                        if tui is not None:
+                            tui.print_command_output(msg)
+                        else:
+                            emit_line(msg)
+                        return
+                    exit_code, shell_out = await run_local_shell(
+                        shell_cmd,
+                        workspace_dir,
+                        timeout=config.shell_timeout,
+                    )
+                    pending_shell_contexts.append(
+                        format_shell_context(shell_cmd, exit_code, shell_out)
+                    )
+                    if len(pending_shell_contexts) > 3:
+                        pending_shell_contexts[:] = pending_shell_contexts[-3:]
+                    if tui is not None:
+                        tui.render_shell_result(shell_cmd, exit_code, shell_out)
+                    else:
+                        emit_line(f"$ {shell_cmd} (exit {exit_code})")
+                        if shell_out:
+                            emit_line(shell_out)
+                    return
 
                 prompt_to_run: str | None = stripped
                 turn_skills: list[str] | None = None
@@ -349,7 +360,7 @@ async def run_repl(
                             tui.on_error(str(exc))
                         else:
                             emit_line(f"[error] {exc}")
-                        continue
+                        return
                     if cmd_res.new_thread_id is not None:
                         current_thread_id = cmd_res.new_thread_id
                         pending_pinned_skills.clear()
@@ -376,13 +387,13 @@ async def run_repl(
                                     tui.render_resumed_session(
                                         matched, tr[1] if tr is not None else []
                                     )
-                                    continue
+                                    return
                         if cmd_res.output:
                             if tui is not None:
                                 tui.print_command_output(cmd_res.output)
                             else:
                                 emit_line(cmd_res.output)
-                        continue
+                        return
                     if cmd_res.output:
                         if tui is not None:
                             tui.print_command_output(cmd_res.output)
@@ -393,7 +404,7 @@ async def run_repl(
                             if skill_name not in pending_pinned_skills:
                                 pending_pinned_skills.append(skill_name)
                     if cmd_res.forwarded_prompt is None:
-                        continue
+                        return
                     prompt_to_run = cmd_res.forwarded_prompt
 
                 # Expand `@file/@dir` references for normal user prompts
@@ -482,7 +493,7 @@ async def run_repl(
 
                 loop = asyncio.get_running_loop()
                 sigint_installed = False
-                cancel_requested = False
+                cancel_requested_for_turn = False
 
                 turn_task = asyncio.create_task(
                     runtime.run_turn(
@@ -493,34 +504,29 @@ async def run_repl(
                         pinned_skills=turn_skills,
                     )
                 )
+                active_turn_task = turn_task
 
-                def _on_sigint(
-                    tid: str = current_thread_id,
-                    task: asyncio.Task[Any] = turn_task,
-                ) -> None:
-                    nonlocal cancel_requested
-                    if cancel_requested:
-                        if tui is not None:
-                            tui.stop_live()
+                def _on_sigint() -> None:
+                    if tui is not None:
+                        _cancel_active_turn()
+                        return
+                    nonlocal cancel_requested_for_turn
+                    if cancel_requested_for_turn:
                         click.echo("\n[强制退出]", err=True)
                         os._exit(130)
-                    cancel_requested = True
-                    runtime.cancel_turn(tid)
-                    if not task.done():
-                        task.cancel()
-                    if tui is not None:
-                        tui.on_status(
-                            "正在取消当前轮次…（若卡在工具执行中，再按一次 Ctrl+C 强制退出）"
-                        )
-                    else:
-                        click.echo(
-                            "\nCancelling turn... (press Ctrl+C again to force exit)",
-                            err=True,
-                        )
+                    cancel_requested_for_turn = True
+                    runtime.cancel_turn(current_thread_id)
+                    if not turn_task.done():
+                        turn_task.cancel()
+                    click.echo(
+                        "\nCancelling turn... (press Ctrl+C again to force exit)",
+                        err=True,
+                    )
 
-                with contextlib.suppress(NotImplementedError, RuntimeError):
-                    loop.add_signal_handler(signal.SIGINT, _on_sigint)
-                    sigint_installed = True
+                if tui is None:
+                    with contextlib.suppress(NotImplementedError, RuntimeError):
+                        loop.add_signal_handler(signal.SIGINT, _on_sigint)
+                        sigint_installed = True
 
                 if tui is not None:
                     tui.start_turn()
@@ -548,6 +554,8 @@ async def run_repl(
                         _flush_newline()
                         emit_line(f"Turn failed: {exc}")
                 finally:
+                    if active_turn_task is turn_task:
+                        active_turn_task = None
                     if tui is not None:
                         tui.stop_live()
                     if not turn_task.done():
@@ -557,6 +565,98 @@ async def run_repl(
                     if sigint_installed:
                         with contextlib.suppress(NotImplementedError, RuntimeError):
                             loop.remove_signal_handler(signal.SIGINT)
+
+            if tui is None:
+                while True:
+                    try:
+                        raw = input_fn("\nluban> ")
+                    except EOFError:
+                        emit_line(
+                            f"Goodbye. Resume with: luban -c  or  luban --resume {current_thread_id}"
+                        )
+                        break
+                    except KeyboardInterrupt:
+                        emit_line("\nInterrupted. Use /exit or /quit to exit.")
+                        continue
+
+                    stripped = raw.strip()
+                    if not stripped:
+                        continue
+                    if stripped.lower() in _EXIT_COMMANDS:
+                        emit_line(
+                            f"Goodbye. Resume with: luban -c  or  luban --resume {current_thread_id}"
+                        )
+                        break
+                    await _execute_input(stripped)
+            else:
+                shutdown_requested = False
+
+                async def _turn_worker() -> None:
+                    nonlocal worker_busy
+                    while not shutdown_requested:
+                        if not queued_inputs:
+                            worker_busy = False
+                            queue_event.clear()
+                            await queue_event.wait()
+                            continue
+                        worker_busy = True
+                        next_item = queued_inputs.popleft()
+                        await _execute_input(next_item)
+                        if not queued_inputs:
+                            worker_busy = False
+
+                picker_commands = frozenset(
+                    {"/resume", "/sessions", "/mode", "/security", "/model", "/models"}
+                )
+                with patch_stdout(raw=True):
+                    worker_task = asyncio.create_task(_turn_worker())
+                    try:
+                        while True:
+                            try:
+                                raw = await tui.prompt_user()
+                            except EOFError:
+                                tui.print_goodbye(current_thread_id)
+                                break
+                            except KeyboardInterrupt:
+                                if worker_busy:
+                                    _cancel_active_turn()
+                                else:
+                                    tui.on_status("已中断。输入 /exit 或按 Ctrl+D 退出。")
+                                continue
+
+                            if raw == PROMPT_PAUSED:
+                                continue
+
+                            stripped = raw.strip()
+                            if not stripped:
+                                continue
+                            if stripped.lower() in _EXIT_COMMANDS:
+                                tui.print_goodbye(current_thread_id)
+                                break
+
+                            if stripped.lower() in picker_commands:
+                                if worker_busy:
+                                    tui.on_status(
+                                        "当前任务运行中，请等待完成或按 Ctrl+C 取消后再使用该命令"
+                                        "（安全策略可直接按 Shift+Tab 切换）。"
+                                    )
+                                    continue
+                                await _handle_picker_command(stripped)
+                                continue
+
+                            queued_inputs.append(stripped)
+                            if worker_busy or len(queued_inputs) > 1:
+                                tui.on_user_queued(stripped, len(queued_inputs))
+                            queue_event.set()
+                    finally:
+                        shutdown_requested = True
+                        if active_turn_task is not None and not active_turn_task.done():
+                            runtime.cancel_turn(current_thread_id)
+                            active_turn_task.cancel()
+                        queue_event.set()
+                        worker_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                            await asyncio.wait_for(worker_task, timeout=2.0)
         finally:
             runtime.close()
 

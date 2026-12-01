@@ -530,3 +530,61 @@ def test_cli_continue_and_resume_flags_resolve_thread(
     )
     assert res_r.exit_code == 0
     assert captured_threads[-1] == "thread-older-111"
+
+
+def test_tui_persistent_toolbar_streaming_and_queue_preview(tmp_path: Path) -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from luban.cli.tui import TerminalUI
+
+    queued = ["顺便把单测补齐"]
+    buf = StringIO()
+    tui = TerminalUI(
+        history_file=tmp_path / "hist",
+        workspace_dir=tmp_path,
+        get_status=lambda: {
+            "model": "openai:qwen3.7-max",
+            "approval_mode": "prompt",
+            "input_tokens": 120,
+            "output_tokens": 45,
+        },
+        get_skills=list,
+        get_queued=lambda: list(queued),
+        on_pop_queued=lambda: queued.pop() if queued else None,
+    )
+    tui.console = Console(file=buf, width=100, force_terminal=False)
+
+    # Idle with queued item shows 2-line toolbar with queue preview
+    tb_idle_q = tui._render_toolbar().value
+    assert "排队(1)" in tb_idle_q
+    assert "顺便把单测补齐" in tb_idle_q
+
+    # Busy + active tool shows spinner, tool name, queue, and Ctrl+C hint
+    tui.start_turn()
+    tui.on_tool_start("c1", "execute", {"command": "pytest -q"})
+    tb_busy = tui._render_toolbar().value
+    assert "execute" in tb_busy
+    assert "Ctrl+C 取消" in tb_busy
+    assert "排队(1)" in tb_busy
+
+    # Incremental Markdown flush: complete paragraph flushes, unclosed fence waits
+    tui.on_tool_result("c1", "execute", "100 passed")
+    tui.on_text_delta("First paragraph.\n\n```python\nx = 1\n\n")
+    assert "First paragraph." in buf.getvalue()
+    assert "x = 1" not in buf.getvalue()
+    tui.on_text_delta("```\n\n")
+    assert "x = 1" in buf.getvalue()
+
+    # Duplicate status + turn completed text is not printed twice
+    tui.on_status("Stopped: timeout")
+    before_done = buf.getvalue()
+    tui.on_turn_completed("Stopped: timeout", latency_ms=1500, tool_calls=1, stop_reason="timeout")
+    after_done = buf.getvalue()[len(before_done) :]
+    assert "Stopped: timeout" not in after_done
+    assert "已超时" in after_done
+
+    # After turn completes and queue drains, toolbar returns to single line
+    queued.clear()
+    assert "\n" not in tui._render_toolbar().value
