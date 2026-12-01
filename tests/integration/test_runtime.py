@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk
+from langchain_core.tools import tool
 
-from luban.config import HermesConfig, SecurityConfig, load_config, resolve_paths
+from luban.config import HermesConfig, LoopConfig, SecurityConfig, load_config, resolve_paths
 from luban.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
@@ -851,5 +852,240 @@ def test_runtime_slash_resume_lists_and_switches_thread(tmp_path: Path) -> None:
                 )
             finally:
                 runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_circuit_breaker_repairs_state_and_records_run(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    @tool
+    def flaky_tool(arg: str) -> str:
+        """Always fail with an error prefix to trigger the circuit breaker."""
+        return f"Error: synthetic failure for {arg}"
+
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "fc1", "name": "flaky_tool", "args": {"arg": "try1"}}],
+                usage_metadata={"input_tokens": 10, "output_tokens": 4, "total_tokens": 14},
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "fc2", "name": "flaky_tool", "args": {"arg": "try2"}}],
+                usage_metadata={"input_tokens": 15, "output_tokens": 6, "total_tokens": 21},
+            ),
+            AIMessage(
+                content="Recovered cleanly on next turn.",
+                usage_metadata={"input_tokens": 30, "output_tokens": 9, "total_tokens": 39},
+            ),
+        ]
+    )
+
+    events: list[RuntimeEvent] = []
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                HermesConfig(loop=LoopConfig(max_consecutive_tool_failures=2)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+                extra_tools=[flaky_tool],
+            )
+            try:
+                res1 = await runtime.run_turn("t-cb", "run flaky", on_event=events.append)
+                assert res1.stop_reason == "circuit_breaker"
+                assert res1.run_id
+                assert res1.tool_calls == 2
+                assert "flaky_tool" in res1.final_text
+                assert any(isinstance(e, StatusNotice) for e in events)
+                assert any(
+                    isinstance(e, TurnCompleted) and e.stop_reason == "circuit_breaker"
+                    for e in events
+                )
+
+                runs_after_1 = runtime.session_archive.list_runs(thread_id="t-cb")
+                assert len(runs_after_1) == 1
+                assert runs_after_1[0].stop_reason == "circuit_breaker"
+                assert runs_after_1[0].run_id == res1.run_id
+                assert runs_after_1[0].tool_calls == 2
+                assert runs_after_1[0].input_tokens == 25
+                assert runs_after_1[0].output_tokens == 10
+
+                # Checkpointer state must have no dangling tool_calls and no pending next tasks.
+                st = await runtime.bundle.graph.aget_state({"configurable": {"thread_id": "t-cb"}})
+                assert st.next == ()
+                msgs = list(st.values.get("messages") or [])
+                responded_ids = {
+                    m.tool_call_id for m in msgs if isinstance(m, ToolMessage) and m.tool_call_id
+                }
+                for m in msgs:
+                    if isinstance(m, AIMessage) and m.tool_calls:
+                        for tc in m.tool_calls:
+                            assert tc["id"] in responded_ids
+                assert isinstance(msgs[-1], AIMessage)
+                assert "flaky_tool" in str(msgs[-1].content)
+
+                # Escalation message must also be archived to SessionArchive.
+                transcript = runtime.session_archive.get_thread_transcript("t-cb")
+                assert transcript is not None
+                _, archived_msgs = transcript
+                assert any(
+                    m.role == "assistant" and "flaky_tool" in m.content for m in archived_msgs
+                )
+
+                # Subsequent turn on the same thread must succeed cleanly.
+                res2 = await runtime.run_turn("t-cb", "continue after breaker")
+                assert res2.stop_reason == "completed"
+                assert res2.final_text == "Recovered cleanly on next turn."
+                runs_after_2 = runtime.session_archive.list_runs(thread_id="t-cb")
+                assert len(runs_after_2) == 2
+                assert runs_after_2[0].stop_reason == "completed"
+                assert runs_after_2[0].input_tokens == 30
+                assert runs_after_2[0].output_tokens == 9
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_max_iterations_and_timeout_stop_reasons(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    @tool
+    def ping_tool(n: int) -> str:
+        """Return a simple pong response."""
+        return f"pong-{n}"
+
+    # 1. GraphRecursionError -> stop_reason == "max_iterations"
+    looping_llm = ScriptedFakeChatModel(
+        responses=[
+            *(
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": f"p{i}", "name": "ping_tool", "args": {"n": i}}],
+                )
+                for i in range(1, 20)
+            ),
+            AIMessage(content="Resumed after recursion limit."),
+        ]
+    )
+
+    # 2. TimeoutError -> stop_reason == "timeout"
+    slow_call_count = 0
+
+    class _SlowOnceModel(ScriptedFakeChatModel):
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            nonlocal slow_call_count
+            slow_call_count += 1
+            if slow_call_count == 1:
+                await asyncio.sleep(1.5)
+            return await super()._agenerate(*args, **kwargs)
+
+    slow_llm = _SlowOnceModel(
+        responses=[
+            AIMessage(content="Resumed after timeout."),
+        ]
+    )
+
+    # 3. HITL approval wait time must NOT count against max_turn_seconds.
+    hitl_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "h1", "name": "execute", "args": {"command": "rm -rf nope-hitl"}}
+                ],
+            ),
+            AIMessage(content="Completed after slow human approval."),
+        ]
+    )
+
+    async def _slow_approval_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        await asyncio.sleep(1.2)
+        return ApprovalDecision(decision="reject", reason="no")
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            # --- max_iterations ---
+            iter_events: list[RuntimeEvent] = []
+            iter_runtime = AgentSessionRuntime(
+                HermesConfig(loop=LoopConfig(max_iterations=6, max_consecutive_tool_failures=10)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=looping_llm,
+                extra_tools=[ping_tool],
+            )
+            try:
+                iter_res = await iter_runtime.run_turn(
+                    "t-iter", "loop forever", on_event=iter_events.append
+                )
+                assert iter_res.stop_reason == "max_iterations"
+                assert any(isinstance(e, StatusNotice) for e in iter_events)
+                iter_runs = iter_runtime.session_archive.list_runs(thread_id="t-iter")
+                assert len(iter_runs) == 1
+                assert iter_runs[0].stop_reason == "max_iterations"
+
+                # Thread stays resumable after max_iterations repair.
+                looping_llm.responses = [AIMessage(content="Resumed after recursion limit.")]
+                looping_llm._cursor[0] = 0
+                iter_follow = await iter_runtime.run_turn("t-iter", "are you ok?")
+                assert iter_follow.stop_reason == "completed"
+                assert iter_follow.final_text == "Resumed after recursion limit."
+            finally:
+                iter_runtime.close()
+
+            # --- timeout ---
+            timeout_events: list[RuntimeEvent] = []
+            timeout_runtime = AgentSessionRuntime(
+                HermesConfig(loop=LoopConfig(max_turn_seconds=1)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=slow_llm,
+            )
+            try:
+                to_res = await timeout_runtime.run_turn(
+                    "t-timeout", "take too long", on_event=timeout_events.append
+                )
+                assert to_res.stop_reason == "timeout"
+                assert any(isinstance(e, StatusNotice) for e in timeout_events)
+                to_runs = timeout_runtime.session_archive.list_runs(thread_id="t-timeout")
+                assert len(to_runs) == 1
+                assert to_runs[0].stop_reason == "timeout"
+
+                # Thread stays resumable after timeout repair.
+                to_follow = await timeout_runtime.run_turn("t-timeout", "try again")
+                assert to_follow.stop_reason == "completed"
+                assert to_follow.final_text == "Resumed after timeout."
+            finally:
+                timeout_runtime.close()
+
+            # --- HITL wait does not eat max_turn_seconds ---
+            hitl_runtime = AgentSessionRuntime(
+                HermesConfig(
+                    security=SecurityConfig(approval_mode="prompt"),
+                    loop=LoopConfig(max_turn_seconds=1),
+                ),
+                paths,
+                ws,
+                checkpointer,
+                model_override=hitl_llm,
+            )
+            try:
+                hitl_res = await hitl_runtime.run_turn(
+                    "t-hitl-budget",
+                    "run danger",
+                    approval_handler=_slow_approval_handler,
+                )
+                assert hitl_res.stop_reason == "completed"
+                assert hitl_res.final_text == "Completed after slow human approval."
+            finally:
+                hitl_runtime.close()
 
     asyncio.run(_run())

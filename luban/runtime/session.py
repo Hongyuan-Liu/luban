@@ -3,22 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 import uuid
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Self
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    AnyMessage,
+    HumanMessage,
+    ToolMessage,
+)
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
+from langgraph.errors import GraphRecursionError
+from langgraph.graph import END
 from langgraph.types import Checkpointer
 
 from luban.agent import BUILTIN_SKILLS_DIR, HermesAgentBundle, build_hermes_agent
 from luban.agent.models import unwrap_chat_model
 from luban.config import HermesConfig, HermesPaths, ModelConfig
+from luban.middleware import LoopCircuitBreakerError
 from luban.runtime._state_ops import (
     PendingApproval,
+    _resolve_terminal_node,
     apply_pending_approvals,
     compress_thread_on_graph,
     emit_event,
@@ -39,6 +52,24 @@ from luban.runtime.events import (
 )
 from luban.skills import discover_all_skills
 from luban.storage import SessionArchive
+
+logger = logging.getLogger(__name__)
+
+
+def _extract_ai_usage(msg: AIMessage) -> tuple[int, int, int]:
+    """Extract `(input_tokens, output_tokens, cache_read_tokens)` from an `AIMessage`."""
+    usage = getattr(msg, "usage_metadata", None)
+    if not isinstance(usage, Mapping):
+        return 0, 0, 0
+    in_tok = int(usage.get("input_tokens") or 0)
+    out_tok = int(usage.get("output_tokens") or 0)
+    cache_tok = 0
+    details = usage.get("input_token_details")
+    if isinstance(details, Mapping):
+        cache_tok = int(details.get("cache_read") or 0)
+    elif "cache_read_input_tokens" in usage:
+        cache_tok = int(usage.get("cache_read_input_tokens") or 0)
+    return in_tok, out_tok, cache_tok
 
 
 class AgentSessionRuntime:
@@ -242,6 +273,74 @@ class AgentSessionRuntime:
         """Parse and execute a slash command against this runtime."""
         return await dispatch_slash_command(self, thread_id, raw_input)
 
+    async def _repair_interrupted_turn(
+        self,
+        thread_id: str,
+        escalation_text: str,
+        stop_reason: str,
+    ) -> None:
+        """Close dangling `tool_calls`, append an escalation message, and archive it."""
+        run_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+        state = await self.bundle.graph.aget_state(run_cfg)
+        values = state.values if isinstance(state.values, Mapping) else {}
+        messages = list(values.get("messages") or [])
+
+        responded_ids: set[str] = {
+            str(m.tool_call_id)
+            for m in messages
+            if isinstance(m, ToolMessage) and getattr(m, "tool_call_id", None)
+        }
+        repair_messages: list[AnyMessage] = []
+        for msg in messages:
+            if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+                for tc in msg.tool_calls:
+                    tc_id = str(tc.get("id") or "")
+                    if tc_id and tc_id not in responded_ids:
+                        responded_ids.add(tc_id)
+                        repair_messages.append(
+                            ToolMessage(
+                                content=(
+                                    f"[Turn aborted ({stop_reason}): tool execution interrupted]"
+                                ),
+                                name=str(tc.get("name") or "tool"),
+                                tool_call_id=tc_id,
+                                status="error",
+                            )
+                        )
+
+        escalation_msg = AIMessage(
+            content=escalation_text,
+            id=f"guard-{uuid.uuid4().hex}",
+        )
+        repair_messages.append(escalation_msg)
+
+        terminal_node = _resolve_terminal_node(self.bundle.graph)
+        if terminal_node is not None:
+            await self.bundle.graph.aupdate_state(
+                run_cfg, {"messages": repair_messages}, as_node=terminal_node
+            )
+        else:
+            await self.bundle.graph.aupdate_state(run_cfg, {"messages": repair_messages})
+            await self.bundle.graph.aupdate_state(run_cfg, None, as_node=END)
+
+        active = self.session_archive.get_active_session_for_thread(thread_id)
+        if active is None:
+            session_id = uuid.uuid4().hex
+            self.session_archive.create_session(
+                session_id,
+                thread_id,
+                source=self._source,
+                model=self.current_model_name(),
+            )
+        else:
+            session_id = active.session_id
+        self.session_archive.append_message(
+            session_id,
+            "assistant",
+            escalation_text,
+            message_uid=str(escalation_msg.id),
+        )
+
     async def run_turn(
         self,
         thread_id: str,
@@ -257,7 +356,29 @@ class AgentSessionRuntime:
         if current_task is not None:
             self._active_tasks[thread_id] = current_task
 
-        config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+        run_id = uuid.uuid4().hex
+        started_at = datetime.now(UTC).isoformat()
+        turn_start_mono = time.monotonic()
+        stop_reason = "completed"
+        error_message: str | None = None
+        latency_ms: int | None = None
+        input_tokens = 0
+        output_tokens = 0
+        cache_read_tokens = 0
+        tool_calls_count = 0
+        seen_usage_msg_ids: set[str] = set()
+
+        recursion_limit = max(1, int(self.config.loop.max_iterations)) * 2 + 4
+        remaining_budget: float | None = (
+            float(self.config.loop.max_turn_seconds)
+            if self.config.loop.max_turn_seconds > 0
+            else None
+        )
+
+        config: RunnableConfig = {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": recursion_limit,
+        }
         initial_payload: dict[str, Any] = {"messages": [HumanMessage(content=user_input)]}
         if pinned_skills:
             initial_payload["pinned_skills"] = list(pinned_skills)
@@ -271,76 +392,97 @@ class AgentSessionRuntime:
 
         try:
             while True:
-                async for mode, chunk in self.bundle.graph.astream(
-                    stream_input,
-                    config=config,
-                    stream_mode=["messages", "updates"],
-                ):
-                    if mode == "messages":
-                        if not isinstance(chunk, tuple) or len(chunk) != 2:
-                            continue
-                        msg, _meta = chunk
-                        if isinstance(msg, (AIMessageChunk, AIMessage)):
-                            text = extract_text(msg.content)
-                            if text:
-                                streamed_parts.append(text)
-                                await emit_event(on_event, TextDelta(text=text))
-                    elif mode == "updates" and isinstance(chunk, Mapping):
-                        if pending_approvals and any(
-                            k == "HumanInTheLoopMiddleware.after_model"
-                            or k.endswith(".after_model")
-                            or k in ("tools", "model")
-                            for k in chunk
+                if remaining_budget is not None and remaining_budget <= 0:
+                    raise TimeoutError(
+                        f"Turn exceeded {self.config.loop.max_turn_seconds}s time budget."
+                    )
+                segment_start = time.monotonic()
+                try:
+                    async with asyncio.timeout(remaining_budget):
+                        async for mode, chunk in self.bundle.graph.astream(
+                            stream_input,
+                            config=config,
+                            stream_mode=["messages", "updates"],
                         ):
-                            await apply_pending_approvals(
-                                self.bundle.approval_policy,
-                                pending_approvals,
-                                thread_id,
-                                on_event=on_event,
-                            )
-
-                        model_update = chunk.get("model")
-                        if isinstance(model_update, Mapping):
-                            for msg in model_update.get("messages") or ():
-                                if not isinstance(msg, AIMessage):
+                            if mode == "messages":
+                                if not isinstance(chunk, tuple) or len(chunk) != 2:
                                     continue
-                                for tc in getattr(msg, "tool_calls", ()) or ():
-                                    call_id = str(tc.get("id") or "")
-                                    if call_id and call_id in emitted_tool_calls:
-                                        continue
-                                    if call_id:
-                                        emitted_tool_calls.add(call_id)
-                                    await emit_event(
-                                        on_event,
-                                        ToolCallStart(
-                                            name=str(tc.get("name") or ""),
-                                            args=dict(tc.get("args") or {}),
-                                            call_id=call_id,
-                                        ),
+                                msg, _meta = chunk
+                                if isinstance(msg, (AIMessageChunk, AIMessage)):
+                                    text = extract_text(msg.content)
+                                    if text:
+                                        streamed_parts.append(text)
+                                        await emit_event(on_event, TextDelta(text=text))
+                            elif mode == "updates" and isinstance(chunk, Mapping):
+                                if pending_approvals and any(
+                                    k == "HumanInTheLoopMiddleware.after_model"
+                                    or k.endswith(".after_model")
+                                    or k in ("tools", "model")
+                                    for k in chunk
+                                ):
+                                    await apply_pending_approvals(
+                                        self.bundle.approval_policy,
+                                        pending_approvals,
+                                        thread_id,
+                                        on_event=on_event,
                                     )
-                                ai_text = extract_text(msg.content)
-                                if ai_text:
-                                    last_ai_text = ai_text
 
-                        for node_name, node_update in chunk.items():
-                            if node_name == "model" or not isinstance(node_update, Mapping):
-                                continue
-                            for msg in node_update.get("messages") or ():
-                                if not isinstance(msg, ToolMessage):
-                                    continue
-                                result_key = str(msg.id or msg.tool_call_id or "")
-                                if result_key and result_key in emitted_tool_results:
-                                    continue
-                                if result_key:
-                                    emitted_tool_results.add(result_key)
-                                await emit_event(
-                                    on_event,
-                                    ToolCallResult(
-                                        name=str(msg.name or ""),
-                                        content=extract_text(msg.content),
-                                        call_id=str(msg.tool_call_id or ""),
-                                    ),
-                                )
+                                model_update = chunk.get("model")
+                                if isinstance(model_update, Mapping):
+                                    for msg in model_update.get("messages") or ():
+                                        if not isinstance(msg, AIMessage):
+                                            continue
+                                        msg_id = str(getattr(msg, "id", None) or "")
+                                        if not msg_id or msg_id not in seen_usage_msg_ids:
+                                            if msg_id:
+                                                seen_usage_msg_ids.add(msg_id)
+                                            in_tok, out_tok, cache_tok = _extract_ai_usage(msg)
+                                            input_tokens += in_tok
+                                            output_tokens += out_tok
+                                            cache_read_tokens += cache_tok
+                                        for tc in getattr(msg, "tool_calls", ()) or ():
+                                            call_id = str(tc.get("id") or "")
+                                            if call_id and call_id in emitted_tool_calls:
+                                                continue
+                                            if call_id:
+                                                emitted_tool_calls.add(call_id)
+                                            tool_calls_count += 1
+                                            await emit_event(
+                                                on_event,
+                                                ToolCallStart(
+                                                    name=str(tc.get("name") or ""),
+                                                    args=dict(tc.get("args") or {}),
+                                                    call_id=call_id,
+                                                ),
+                                            )
+                                        ai_text = extract_text(msg.content)
+                                        if ai_text:
+                                            last_ai_text = ai_text
+
+                                for node_name, node_update in chunk.items():
+                                    if node_name == "model" or not isinstance(node_update, Mapping):
+                                        continue
+                                    for msg in node_update.get("messages") or ():
+                                        if not isinstance(msg, ToolMessage):
+                                            continue
+                                        result_key = str(msg.id or msg.tool_call_id or "")
+                                        if result_key and result_key in emitted_tool_results:
+                                            continue
+                                        if result_key:
+                                            emitted_tool_results.add(result_key)
+                                        await emit_event(
+                                            on_event,
+                                            ToolCallResult(
+                                                name=str(msg.name or ""),
+                                                content=extract_text(msg.content),
+                                                call_id=str(msg.tool_call_id or ""),
+                                            ),
+                                        )
+                finally:
+                    if remaining_budget is not None:
+                        remaining_budget = max(
+                            0.0, remaining_budget - (time.monotonic() - segment_start)
+                        )
 
                 state = await self.bundle.graph.aget_state(config)
                 if not state.interrupts:
@@ -359,18 +501,96 @@ class AgentSessionRuntime:
                 )
 
             final_text = last_ai_text or "".join(streamed_parts)
-            completed = TurnCompleted(thread_id=thread_id, final_text=final_text)
+            latency_ms = max(0, int((time.monotonic() - turn_start_mono) * 1000))
+            completed = TurnCompleted(
+                thread_id=thread_id,
+                final_text=final_text,
+                run_id=run_id,
+                latency_ms=latency_ms,
+                stop_reason=stop_reason,
+                tool_calls=tool_calls_count,
+            )
+            await emit_event(on_event, completed)
+            return completed
+        except (LoopCircuitBreakerError, GraphRecursionError, TimeoutError) as exc:
+            if isinstance(exc, LoopCircuitBreakerError):
+                stop_reason = "circuit_breaker"
+                error_message = str(exc)
+                escalation_text = (
+                    f"Stopped: tool '{exc.tool_name}' failed {exc.failure_count} consecutive "
+                    f"times ({exc.last_error}). Please review the error or provide guidance "
+                    "to continue."
+                )
+            elif isinstance(exc, GraphRecursionError):
+                stop_reason = "max_iterations"
+                error_message = str(exc)
+                escalation_text = (
+                    f"Stopped: reached the maximum iteration limit "
+                    f"({self.config.loop.max_iterations} iterations). "
+                    "Send a follow-up message to continue."
+                )
+            else:
+                stop_reason = "timeout"
+                error_message = (
+                    str(exc) or f"Turn exceeded {self.config.loop.max_turn_seconds}s time budget."
+                )
+                escalation_text = (
+                    f"Stopped: turn exceeded the time budget "
+                    f"({self.config.loop.max_turn_seconds}s). "
+                    "Send a follow-up message to continue."
+                )
+            await self._repair_interrupted_turn(thread_id, escalation_text, stop_reason)
+            await emit_event(on_event, StatusNotice(message=escalation_text))
+            latency_ms = max(0, int((time.monotonic() - turn_start_mono) * 1000))
+            completed = TurnCompleted(
+                thread_id=thread_id,
+                final_text=escalation_text,
+                run_id=run_id,
+                latency_ms=latency_ms,
+                stop_reason=stop_reason,
+                tool_calls=tool_calls_count,
+            )
             await emit_event(on_event, completed)
             return completed
         except asyncio.CancelledError:
+            stop_reason = "cancelled"
+            error_message = "Turn cancelled."
             await emit_event(on_event, StatusNotice(message="Turn cancelled."))
             raise
         except Exception as exc:
+            stop_reason = "error"
+            error_message = str(exc)
             await emit_event(on_event, TurnError(error=str(exc)))
             raise
         finally:
             if self._active_tasks.get(thread_id) is current_task:
                 self._active_tasks.pop(thread_id, None)
+            ended_at = datetime.now(UTC).isoformat()
+            final_latency_ms = (
+                latency_ms
+                if latency_ms is not None
+                else max(0, int((time.monotonic() - turn_start_mono) * 1000))
+            )
+            try:
+                active_session = self.session_archive.get_active_session_for_thread(thread_id)
+                self.session_archive.record_run(
+                    run_id,
+                    thread_id,
+                    session_id=active_session.session_id if active_session is not None else None,
+                    source=self._source,
+                    model=self.current_model_name(),
+                    started_at=started_at,
+                    ended_at=ended_at,
+                    latency_ms=final_latency_ms,
+                    stop_reason=stop_reason,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cache_read_tokens=cache_read_tokens,
+                    tool_calls=tool_calls_count,
+                    error_message=error_message,
+                )
+            except Exception as rec_exc:  # noqa: BLE001 - never mask turn result with telemetry error
+                logger.warning("Failed to record run telemetry for %s: %s", thread_id, rec_exc)
 
     async def undo_last_turn(self, thread_id: str) -> str:
         """Revert the latest user turn on `thread_id` using checkpointer history."""

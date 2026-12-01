@@ -35,6 +35,7 @@ from luban.middleware import (
     HermesMemoryMiddleware,
     HermesSkillsMiddleware,
     LearningNudgeMiddleware,
+    LoopGuardMiddleware,
     SessionArchiveMiddleware,
 )
 from luban.security import ApprovalPolicy
@@ -243,6 +244,12 @@ def build_hermes_agent(
             archive,
             source=source,
             model_name=model_label,
+        )
+    )
+    middlewares.append(
+        LoopGuardMiddleware(
+            max_consecutive_failures=config.loop.max_consecutive_tool_failures,
+            raise_on_trip=True,
         )
     )
     if approval_policy.approval_mode == "deny_dangerous":
