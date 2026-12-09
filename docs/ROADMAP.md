@@ -1,7 +1,7 @@
 # Luban (鲁班) 项目现状审查与演进规划
 
-> 更新日期：2026-12-01  
-> 基线版本：`v0.1.0`（已持续合入 Learning Nudge、统一设置中心、MCP 管理、有界循环熔断、独立只读 `/review` 与单轮 `runs` 遥测）
+> 更新日期：2026-12-02  
+> 基线版本：`v0.1.0`（已持续合入 Learning Nudge、统一设置中心、MCP 管理、有界循环熔断、独立只读 `/review`、单轮 `runs` 遥测、Windows 跨平台锁、零配置启动与 TUI 常驻输入队列）
 
 ---
 
@@ -19,7 +19,7 @@
   - 前端已模块化拆分为 6 个独立文件：`app.js`、`sidebar.js`、`composer.js`、`inspector.js`、`providers.js`、`markdown.js`。
   - 支持无闪烁 SSE 流式输出、会话重命名/归档/删除、`+` 工作区文件挂载与本机文件上传、模型快切、服务商自定义协议配置（OpenAI 兼容 / Anthropic / Google Gemini）以及安全策略热切换。
 - **工程质量基线**：
-  - `pytest` 98 项单元与集成测试全部通过。
+  - `pytest` 101 项单元与集成测试全部通过。
   - `ruff check` 与 `ruff format --check` 零告警。
   - 前端全部静态 JS 通过 `node --check` 语法检查。
 
@@ -56,6 +56,10 @@
 1. **内置高频工程技能包**：在 `luban/skills/defaults/` 下补充 4~5 个开箱即用技能（如 `code-review`、`bug-triage`、`test-writer`、`git-commit`、`refactor-plan`）。
 2. ~~**MCP 服务可视化管理**~~（✅ 已提前完成：Web「⚙ 设置 → MCP 服务」支持 `stdio`/`streamable_http`/`sse` 增删改、行内启停、连通性测试与运行时热重载）。
 3. **动态工作区切换**：✅ Web 端已完成 AGY 风格可折叠项目目录树、本地目录选择器（`/v1/workspaces`、`/v1/fs/browse`）与 `AgentSessionRuntime.set_workspace()` 免重启热切换；后续可补齐 CLI 侧动态切换命令。
+4. **Deep Research 深度调研子代理升级（`researcher` v2，对标 Anthropic / Gemini / Open Deep Research）**：
+   - **Phase 1（P0 — 补齐联网检索）**：在 `SearchConfig` + `luban/tools/web_tools.py` 新增可插拔 `web_search` 工具（支持 Tavily / Exa / Brave / Serper / Bocha），与现有 `web_fetch` 形成「搜索 → 精读原文」闭环，接入 `_RESEARCHER_DOMAIN_TOOLS` 并在 Web 设置页提供零崩溃配置入口。
+   - **Phase 2（P1 — 全面性与权威性协议）**：升级 `researcher` 系统协议（一级信源优先、跨来源交叉印证、显式列举冲突与缺口、强制声明级 URL / `file:line` 引用）；新增内置 `deep-research` 技能与 `/research [课题]` 命令，由主 Agent 按投入梯度（Effort Scaling）拆解 3~4 个正交维度并发派发多路 `researcher` 并在汇总阶段执行核验。
+   - **Phase 3（P2 — 降本提速与私域信源）**：支持为 `researcher` 单独配置高速轻量模型（主控强推理 + 子代理快模型）；支持将白名单只读 MCP 工具（如企业 Wiki / Confluence / arXiv）透传给 `researcher`。
 
 ### P3｜工程化与质量护城河（持续建设）
 

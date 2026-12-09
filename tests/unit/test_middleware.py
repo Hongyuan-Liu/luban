@@ -71,7 +71,9 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
     (tmp_path / "AGENTS.md").write_text("PARENT_OUTSIDE_REPO", encoding="utf-8")
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
-    (repo / ".hermes.md").write_text("---\ntitle: demo\n---\nRepo rules here", encoding="utf-8")
+    (repo / "LUBAN.md").write_text("---\ntitle: demo\n---\nRepo rules here", encoding="utf-8")
+    # Legacy aliases such as .hermes.md / .luban.md are no longer loaded
+    (repo / ".hermes.md").write_text("LEGACY_HERMES_SHOULD_NOT_LOAD", encoding="utf-8")
     sub = repo / "pkg"
     sub.mkdir()
     (sub / "AGENTS.md").write_text(
@@ -87,6 +89,7 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
     frozen = state_update["frozen_context"]
     assert "Be concise." in frozen
     assert "Repo rules here" in frozen
+    assert "LEGACY_HERMES_SHOULD_NOT_LOAD" not in frozen
     assert "[BLOCKED:" in frozen
     assert "PARENT_OUTSIDE_REPO" not in frozen
     # Second call with frozen_context already set is a no-op
@@ -114,7 +117,7 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
 
 def test_context_middleware_no_git_stops_at_cwd_and_truncates(tmp_path: Path) -> None:
     (tmp_path / "AGENTS.md").write_text("OUTSIDE_CWD_AGENTS", encoding="utf-8")
-    (tmp_path / ".hermes.md").write_text("OUTSIDE_CWD_HERMES", encoding="utf-8")
+    (tmp_path / "LUBAN.md").write_text("OUTSIDE_CWD_LUBAN", encoding="utf-8")
     ws = tmp_path / "project" / "sub"
     ws.mkdir(parents=True)
     # UTF-8 BOM + oversized AGENTS.md in cwd
@@ -133,7 +136,7 @@ def test_context_middleware_no_git_stops_at_cwd_and_truncates(tmp_path: Path) ->
         assert upd is not None
         frozen = upd["frozen_context"]
         assert "OUTSIDE_CWD_AGENTS" not in frozen
-        assert "OUTSIDE_CWD_HERMES" not in frozen
+        assert "OUTSIDE_CWD_LUBAN" not in frozen
         assert "truncated" in frozen.lower()
 
         seen: list[ModelRequest[Any]] = []
