@@ -1,4 +1,16 @@
-"""Declarative DeepAgents SubAgent builders (`general-purpose`, `researcher`, `reviewer`, optional `worker`)."""
+"""声明式 DeepAgents 子代理构造模块。
+
+本模块负责构造 Luban 使用的各类 `SubAgent` 声明字典，包括覆盖内置通用子代理的
+`general-purpose`，以及默认专职子代理 `researcher`、`reviewer` 和按需启用的 `worker`。
+
+核心设计：
+- 安全与策略一致：显式构造 `general-purpose` 覆盖 DeepAgents 内置版本，确保子代理
+  同样受技能禁用列表、循环熔断、只读模式、危险命令拦截及人工确认规则约束；
+- 职责与上下文隔离：`researcher` 和 `reviewer` 运行在独立隔离上下文中且仅开放只读
+  文件与对应只读工具，避免污染主对话或误改工作区；
+- 延迟后端绑定：在编译期才获取父代理虚拟文件系统后端的场景下，通过
+  `_BackendAwareFilesystemMiddleware` 实现同名中间件槽位替换与延迟绑定。
+"""
 
 from __future__ import annotations
 
@@ -62,25 +74,30 @@ class _BackendAwareFilesystemMiddleware(FilesystemMiddleware):
         Args:
             backend: 由 `create_deep_agent()` 注入的父代理虚拟文件系统后端实例。
         """
-        # 步骤 1：异步关闭首次初始化时创建的旧 glob 线程池，防止二次初始化造成线程泄漏
         self._glob_executor.shutdown(wait=False)
-        # 步骤 2：保留构造时配置的只读工具白名单与文件权限规则
         tools = list(self._enabled_tools) if self._enabled_tools is not None else None
         perms = list(self._permissions) if self._permissions else None
-        # 步骤 3：使用新注入的真实 backend 重新初始化父类，同步更新后端与工具绑定
         super().__init__(backend=backend, tools=tools, permissions=perms)
 
 
 def _build_read_only_fs_middleware(backend: BackendProtocol | None) -> FilesystemMiddleware:
-    # 情况 1：手里已经有现成的 backend（如 build_luban_agent 传进来的 CompositeBackend）
-    # 直接构造原生 FilesystemMiddleware，省去二次初始化和重建线程池的开销
+    """构造只读文件系统中间件，仅暴露 `ls`/`read_file`/`glob`/`grep` 四个只读工具。
+
+    当已提供 `backend` 时直接绑定到原生 `FilesystemMiddleware`；当 `backend` 为 `None`
+    时返回 `_BackendAwareFilesystemMiddleware`，等待 `create_deep_agent()` 在编译子代理前
+    延迟注入父代理的真实文件系统后端。
+
+    Args:
+        backend: 可选的虚拟文件系统后端实例；为 `None` 时启用延迟绑定模式。
+
+    Returns:
+        FilesystemMiddleware: 仅启用只读文件工具的中间件实例。
+    """
     if backend is not None:
         return FilesystemMiddleware(
             backend=backend,
             tools=list(_READ_ONLY_FILESYSTEM_TOOLS),
         )
-    # 情况 2：暂时还没传 backend（如独立调用 build_default_subagents 时）
-    # 返回支持延迟绑定的子类，等后面 create_deep_agent() 编译时自动调用 bind_backend() 注入真实后端
     return _BackendAwareFilesystemMiddleware(tools=list(_READ_ONLY_FILESYSTEM_TOOLS))
 
 
@@ -118,42 +135,25 @@ def build_general_purpose_subagent(
         SubAgent: 符合 DeepAgents 规范的通用子代理声明字典，传入 `create_deep_agent()` 后
         将按同名规则替换内置 `general-purpose` 子代理。
     """
-    # ------------------------------------------------------------------
-    # 步骤 1：装配基础中间件（渐进披露技能控制 + 软熔断循环护栏）
-    # ------------------------------------------------------------------
     gp_middleware: list[AgentMiddleware] = [
-        # 原地替换默认 SkillsMiddleware，同步主代理的技能来源与禁用列表并固定本次技能索引
         LubanSkillsMiddleware(
             backend=backend,
             sources=list(skill_sources),
             disabled_skills=list(disabled_skills),
         ),
-        # 监控连续工具失败次数；设置 raise_on_trip=False 采用软熔断返回提示，
-        # 避免子代理抛出未捕获异常直接中断父代理的主执行循环
         LoopGuardMiddleware(
             max_consecutive_failures=max_consecutive_tool_failures,
             raise_on_trip=False,
         ),
     ]
 
-    # ------------------------------------------------------------------
-    # 步骤 2：按运行模式与安全/容错策略追加可选中间件
-    # ------------------------------------------------------------------
-    # 只读模式下注入只读 FilesystemMiddleware，屏蔽写操作与 Shell 执行工具
     if read_only_backend:
         gp_middleware.append(_build_read_only_fs_middleware(backend))
-    # 非交互拒绝模式下，直接拦截命中黑名单的高危 Shell 命令
     if approval_policy.approval_mode == "deny_dangerous":
         gp_middleware.append(CommandDenyMiddleware(approval_policy))
-    # 配置了备用模型时挂载降级链，主模型调用失败后按顺序自动切换
     if fallback_models:
         gp_middleware.append(ModelFallbackMiddleware(fallback_models[0], *fallback_models[1:]))
 
-    # ------------------------------------------------------------------
-    # 步骤 3：组装隔离型 SubAgent 声明并绑定 HITL 人工审批中断规则
-    # ------------------------------------------------------------------
-    # 复用内置通用子代理的名称、描述与系统提示词以保持派发入口一致，
-    # 并使用 isolated 模式在独立上下文中执行，避免污染父对话历史
     spec: SubAgent = {
         "name": GENERAL_PURPOSE_SUBAGENT["name"],
         "description": GENERAL_PURPOSE_SUBAGENT["description"],
@@ -163,7 +163,6 @@ def build_general_purpose_subagent(
         "middleware": gp_middleware,
         "mode": "isolated",
     }
-    # 若当前安全策略要求 HITL 审批，将中断规则下沉至子代理，防止绕过人工确认
     if (interrupt_on := approval_policy.to_interrupt_on()) is not None:
         spec["interrupt_on"] = interrupt_on
     return spec
@@ -209,16 +208,10 @@ def build_default_subagents(
         list[SubAgent]: 子代理声明列表，默认包含 `[researcher, reviewer]`；当
         `enable_fork_worker=True` 时末尾追加 `worker`。
     """
-    # ------------------------------------------------------------------
-    # 步骤 1：筛选只读调研工具，构造隔离型调研子代理（researcher）
-    # ------------------------------------------------------------------
-    # 按工具集白名单构建全部领域工具，再仅保留适合调研的只读工具（session_search / web_fetch）
     registry = build_default_registry()
     available_tools = registry.build_tools(ctx, enabled_toolsets=enabled_toolsets)
     researcher_tools = [tool for tool in available_tools if tool.name in _RESEARCHER_DOMAIN_TOOLS]
 
-    # 定义 researcher：使用 isolated 隔离上下文避免大范围资料检索污染主对话，
-    # 并通过只读文件系统中间件物理剥离写文件与 Shell 能力，搭配软熔断防止空转
     researcher: SubAgent = {
         "name": "researcher",
         "description": (
@@ -235,9 +228,7 @@ def build_default_subagents(
         "tools": researcher_tools,
         "model": model,
         "middleware": [
-            # 替换默认 FilesystemMiddleware，仅暴露 ls/read_file/glob/grep
             _build_read_only_fs_middleware(backend),
-            # 连续失败软熔断，返回错误提示而非抛出异常中断父代理
             LoopGuardMiddleware(
                 max_consecutive_failures=max_consecutive_tool_failures,
                 raise_on_trip=False,
@@ -246,13 +237,7 @@ def build_default_subagents(
         "mode": "isolated",
     }
 
-    # ------------------------------------------------------------------
-    # 步骤 2：装配 Git 只读检查工具，构造独立代码评审子代理（reviewer）
-    # ------------------------------------------------------------------
-    # 仅在传入工作区目录时挂载只读 git_inspect 工具（查看 status/diff/log/show）
     reviewer_tools = [create_git_inspect_tool(workspace_dir)] if workspace_dir is not None else []
-    # 定义 reviewer：在完全空白的 isolated 只读上下文中独立审查真实改动，
-    # 避免主代理自查时的确认偏误，按模板输出 PASS/REVISE/UNCERTAIN 裁决与 file:line 证据
     reviewer: SubAgent = {
         "name": "reviewer",
         "description": (
@@ -264,9 +249,7 @@ def build_default_subagents(
         "tools": reviewer_tools,
         "model": model,
         "middleware": [
-            # 物理只读限制，保证评审过程绝不修改文件或执行 Shell 命令
             _build_read_only_fs_middleware(backend),
-            # 连续失败软熔断，防止工具异常时死循环
             LoopGuardMiddleware(
                 max_consecutive_failures=max_consecutive_tool_failures,
                 raise_on_trip=False,
@@ -275,24 +258,18 @@ def build_default_subagents(
         "mode": "isolated",
     }
 
-    # ------------------------------------------------------------------
-    # 步骤 3：汇总默认子代理，并按需追加分叉型执行子代理（worker）
-    # ------------------------------------------------------------------
     subagents: list[SubAgent] = [researcher, reviewer]
     if enable_fork_worker:
-        # 初始化 worker 的中间件列表，先装上「防死循环保险丝」
         worker_middleware: list[AgentMiddleware] = [
             LoopGuardMiddleware(
-                max_consecutive_failures=max_consecutive_tool_failures,     # 同一工具连续失败上限（默认 3 次）
-                raise_on_trip=False,                                        # 关键：软熔断，触发时不抛异常，而是返回错误提示让 worker 换思路或收手
+                max_consecutive_failures=max_consecutive_tool_failures,
+                raise_on_trip=False,
             )
         ]
 
-        # 如果传入了安全策略，且处于「非交互直接拒绝高危命令」模式，则追加「安全门禁」
         if approval_policy is not None and approval_policy.approval_mode == "deny_dangerous":
             worker_middleware.append(CommandDenyMiddleware(approval_policy))
 
-        # 定义 worker：采用 fork 模式继承父对话上下文以复用父代理的 Prompt Cache 前缀
         worker: SubAgent = {
             "name": "worker",
             "description": (
@@ -307,7 +284,6 @@ def build_default_subagents(
             "middleware": worker_middleware,
             "mode": "fork",
         }
-        # 若启用了 HITL 人工审批，将中断规则同步下沉至 worker，防止绕过确认机制
         if (
             approval_policy is not None
             and (interrupt_on := approval_policy.to_interrupt_on()) is not None

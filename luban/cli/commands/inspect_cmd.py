@@ -1,4 +1,12 @@
-"""Inspection CLI subcommands for tools, skills, and archived sessions."""
+"""工具、技能与历史会话查询管理子命令模块。
+
+本模块通过 Click 命令组向终端暴露三类只读排查与资源管理能力：
+- `tools`（`tools_group`）：列出当前注册的全部工具、所属工具集以及启用/可用状态；
+- `skills`（`skills_group`）：查看内置与用户技能、打印 `SKILL.md` 原文、从 Git 仓库或
+  本地目录安装技能包，以及查看或卸载已安装技能包；
+- `sessions`（`sessions_group`）：基于 `SessionArchive` 列出最近归档会话、执行全文检索，
+  以及查看单条会话的元信息、Token 消耗和完整消息记录。
+"""
 
 from __future__ import annotations
 
@@ -20,13 +28,13 @@ from luban.tools import build_default_registry
 
 @click.group("tools")
 def tools_group() -> None:
-    """Inspect available Luban tools and toolsets."""
+    """查看当前可用的 Luban 工具与工具集状态。"""
 
 
 @tools_group.command("list")
 @click.pass_context
 def tools_list(ctx: click.Context) -> None:
-    """List registered tools with toolset and active status."""
+    """列出所有已注册工具及其所属工具集和启用状态。"""
     paths = get_cli_context(ctx).paths
     config = load_config(paths)
     catalog = build_default_registry().describe_catalog(config)
@@ -42,13 +50,13 @@ def tools_list(ctx: click.Context) -> None:
 
 @click.group("skills")
 def skills_group() -> None:
-    """Inspect and manage built-in and user skills."""
+    """查看、安装与管理内置及用户自定义技能。"""
 
 
 @skills_group.command("list")
 @click.pass_context
 def skills_list(ctx: click.Context) -> None:
-    """List all enabled skills from built-in defaults, extra dirs, and user skills."""
+    """列出内置目录、扩展目录与用户目录中已启用的全部技能。"""
     paths = get_cli_context(ctx).paths
     config = load_config(paths)
     items = discover_all_skills(
@@ -68,7 +76,7 @@ def skills_list(ctx: click.Context) -> None:
 @click.argument("name")
 @click.pass_context
 def skills_show(ctx: click.Context, name: str) -> None:
-    """Display the `SKILL.md` definition for a skill."""
+    """查看指定技能的 SKILL.md 定义内容。"""
     paths = get_cli_context(ctx).paths
     config = load_config(paths)
     found = read_skill_across_dirs(
@@ -102,7 +110,7 @@ def skills_install(
     force: bool,
     no_guard: bool,
 ) -> None:
-    """Install skill pack(s) from GitHub `owner/repo`, a Git URL, or a local directory."""
+    """从 GitHub 仓库、Git 地址或本地目录安装技能包。"""
     paths = get_cli_context(ctx).paths
     paths.ensure_dirs()
     try:
@@ -135,7 +143,7 @@ def skills_install(
 @skills_group.command("packs")
 @click.pass_context
 def skills_packs(ctx: click.Context) -> None:
-    """List installed skill packs (which can be uninstalled in one command)."""
+    """列出已安装的技能包及其包含的技能数量。"""
     paths = get_cli_context(ctx).paths
     packs = list_installed_packs(paths.skills_dir)
     if not packs:
@@ -150,7 +158,7 @@ def skills_packs(ctx: click.Context) -> None:
 @click.argument("name_or_pack")
 @click.pass_context
 def skills_remove(ctx: click.Context, name_or_pack: str) -> None:
-    """Remove an entire installed skill pack (e.g. `superpowers`) or a single user skill."""
+    """卸载指定技能包或删除单个用户技能。"""
     paths = get_cli_context(ctx).paths
     try:
         kind, removed = remove_skill_or_pack(paths.skills_dir, name_or_pack)
@@ -166,14 +174,14 @@ def skills_remove(ctx: click.Context, name_or_pack: str) -> None:
 
 @click.group("sessions")
 def sessions_group() -> None:
-    """Browse, search, and inspect archived conversation sessions."""
+    """浏览、检索与查看已归档的历史对话会话。"""
 
 
 @sessions_group.command("list")
 @click.option("--limit", default=20, show_default=True, type=int, help="Max sessions to display.")
 @click.pass_context
 def sessions_list(ctx: click.Context, limit: int) -> None:
-    """List recent archived sessions."""
+    """列出最近归档的历史对话会话。"""
     paths = get_cli_context(ctx).paths
     archive = SessionArchive(paths.archive_db)
     try:
@@ -197,7 +205,7 @@ def sessions_list(ctx: click.Context, limit: int) -> None:
 @click.option("--limit", default=10, show_default=True, type=int, help="Max search hits.")
 @click.pass_context
 def sessions_search(ctx: click.Context, query: str, limit: int) -> None:
-    """Full-text search across archived session transcripts."""
+    """在已归档的历史对话记录中执行全文检索。"""
     paths = get_cli_context(ctx).paths
     archive = SessionArchive(paths.archive_db)
     try:
@@ -223,7 +231,7 @@ def sessions_search(ctx: click.Context, query: str, limit: int) -> None:
 @click.argument("session_id")
 @click.pass_context
 def sessions_show(ctx: click.Context, session_id: str) -> None:
-    """Show metadata and transcript messages for an archived session."""
+    """查看指定历史会话的元信息与完整消息记录。"""
     paths = get_cli_context(ctx).paths
     archive = SessionArchive(paths.archive_db)
     try:

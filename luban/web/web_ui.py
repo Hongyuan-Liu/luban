@@ -1,4 +1,17 @@
-"""Zero-build Web Workbench UI and inspection/management API for the Gateway."""
+"""Luban 零构建 Web 工作台前端页面挂载与后端管理接口模块。
+
+背景与核心设计：
+    Luban Web 工作台采用纯原生静态资源（`luban/web/static/` 下的 HTML/CSS/JS）配合 FastAPI
+    接口运行，无需前端构建工具链即可随 Python 包直接启动。本模块负责向主 FastAPI 应用挂载：
+    1. 静态前端入口与资源：`GET /` 与 `GET /static/{asset_name}`（带目录穿越防护与 `no-cache`）；
+    2. 拆分出去的子域路由：工作区管理（`build_workspaces_router`）与归档会话检索
+       （`build_sessions_router`）；
+    3. 运行时状态与行为配置：`/v1/status`、`/v1/security`、`/v1/config`、`/v1/workspace/files`；
+    4. 模型与服务商热切换：`/v1/model` 与 `/v1/providers/*`，支持把密钥写入 `.env`、更新
+       `config.yaml` 并热重载运行中的 `AgentSessionRuntime`（失败时回滚临时环境变量）；
+    5. MCP 服务、长期记忆与技能管理：`/v1/mcp/*`（展示时对敏感 env/headers 脱敏为 `***`，
+       更新时自动回填未改动占位符）、`/v1/memory` 与 `/v1/skills/*`。
+"""
 
 from __future__ import annotations
 
@@ -57,20 +70,38 @@ _STATIC_MIME: dict[str, str] = {
 
 
 class MemoryAddRequest(BaseModel):
-    """Payload for `POST /v1/memory`."""
+    """`POST /v1/memory` 新增记忆条目接口的请求体模型。
+
+    Attributes:
+        target: 写入目标记忆文件，取 `"memory"`（通用记忆）或 `"user"`（用户偏好）。
+        content: 要追加的记忆条目正文，不能为空。
+    """
 
     target: Literal["memory", "user"]
     content: str = Field(min_length=1)
 
 
 class SecurityModeUpdateRequest(BaseModel):
-    """Payload for `PUT /v1/security`."""
+    """`PUT /v1/security` 切换命令审批模式接口的请求体模型。
+
+    Attributes:
+        approval_mode: 目标审批模式，支持 `"deny_dangerous"`（高危拦截）或 `"auto_allow"`（全部放行）。
+    """
 
     approval_mode: Literal["deny_dangerous", "auto_allow"]
 
 
 class MemorySettingsUpdate(BaseModel):
-    """Partial update for `memory` config section."""
+    """`config.yaml` 中 `memory` 配置段的局部更新模型。
+
+    Attributes:
+        enabled: 是否启用长期记忆注入。
+        memory_char_limit: `MEMORY.md` 字符上限，范围 200 到 50,000。
+        user_char_limit: `USER.md` 字符上限，范围 200 到 50,000。
+        learning_nudge_enabled: 是否启用学习沉淀提醒。
+        learning_nudge_interval_turns: 触发学习提醒的间隔轮数，范围 1 到 50。
+        learning_nudge_min_tool_calls: 触发学习提醒所需的最小工具调用次数，范围 0 到 100。
+    """
 
     enabled: bool | None = None
     memory_char_limit: int | None = Field(default=None, ge=200, le=50_000)
@@ -81,32 +112,55 @@ class MemorySettingsUpdate(BaseModel):
 
 
 class ContextSettingsUpdate(BaseModel):
-    """Partial update for `context` config section."""
+    """`config.yaml` 中 `context` 配置段的局部更新模型。
+
+    Attributes:
+        max_file_chars: 单次展开或读取文件允许的最大字符数，范围 1,000 到 200,000。
+        auto_compact_threshold: 触发自动上下文压缩的窗口占用比例阈值，范围 0.2 到 0.95。
+    """
 
     max_file_chars: int | None = Field(default=None, ge=1000, le=200_000)
     auto_compact_threshold: float | None = Field(default=None, ge=0.2, le=0.95)
 
 
 class SkillsSettingsUpdate(BaseModel):
-    """Partial update for `skills` config section."""
+    """`config.yaml` 中 `skills` 配置段的局部更新模型。
+
+    Attributes:
+        guard_agent_created: 是否对 Agent 自动创建的技能启用安全审查防护。
+    """
 
     guard_agent_created: bool | None = None
 
 
 class SecuritySettingsUpdate(BaseModel):
-    """Partial update for `security` config section."""
+    """`config.yaml` 中 `security` 配置段的局部更新模型。
+
+    Attributes:
+        approval_mode: 可选的命令审批策略更新值（`"deny_dangerous"` 或 `"auto_allow"`）。
+    """
 
     approval_mode: Literal["deny_dangerous", "auto_allow"] | None = None
 
 
 class ToolsetsSettingsUpdate(BaseModel):
-    """Partial update for `toolsets` config section."""
+    """`config.yaml` 中 `toolsets` 配置段的局部更新模型。
+
+    Attributes:
+        subagents_enabled: 是否启用子代理委派工具集。
+    """
 
     subagents_enabled: bool | None = None
 
 
 class LoopSettingsUpdate(BaseModel):
-    """Partial update for `loop` config section."""
+    """`config.yaml` 中 `loop` 循环护栏配置段的局部更新模型。
+
+    Attributes:
+        max_iterations: 单轮允许的最大推理迭代步数，范围 1 到 200。
+        max_turn_seconds: 单轮最大允许执行秒数（0 表示不限制），范围 0 到 7200。
+        max_consecutive_tool_failures: 连续工具调用失败的熔断阈值，范围 1 到 20。
+    """
 
     max_iterations: int | None = Field(default=None, ge=1, le=200)
     max_turn_seconds: int | None = Field(default=None, ge=0, le=7200)
@@ -114,7 +168,17 @@ class LoopSettingsUpdate(BaseModel):
 
 
 class ConfigUpdateRequest(BaseModel):
-    """Payload for `PUT /v1/config` (non-secret behavioral settings)."""
+    """`PUT /v1/config` 接口的请求体模型，用于局部修改非敏感行为配置。
+
+    Attributes:
+        memory: 长期记忆配置段更新项。
+        context: 上下文管理配置段更新项。
+        skills: 技能配置段更新项。
+        security: 安全策略配置段更新项。
+        toolsets: 工具集配置段更新项。
+        loop: 循环护栏配置段更新项。
+        shell_timeout: Shell 命令执行超时秒数，范围 5 到 1800。
+    """
 
     memory: MemorySettingsUpdate | None = None
     context: ContextSettingsUpdate | None = None
@@ -126,7 +190,17 @@ class ConfigUpdateRequest(BaseModel):
 
 
 class MCPServerUpsertRequest(BaseModel):
-    """Payload for `PUT /v1/mcp/{name}` and optional override for `POST /v1/mcp/{name}/test`."""
+    """`PUT /v1/mcp/{name}` 保存配置及 `POST /v1/mcp/{name}/test` 临时覆盖参数的请求体模型。
+
+    Attributes:
+        transport: MCP 传输方式，支持 `"stdio"`、`"streamable_http"` 或 `"sse"`。
+        command: `stdio` 模式下的启动可执行命令。
+        args: `stdio` 模式下的命令行参数列表。
+        env: `stdio` 模式下的环境变量字典（值为 `***` 时自动保留已保存原值）。
+        url: `streamable_http` 或 `sse` 模式下的远程服务地址。
+        headers: HTTP 传输模式下的请求头字典（值为 `***` 时自动保留已保存原值）。
+        enabled: 是否启用该 MCP 服务，默认 `True`。
+    """
 
     transport: Literal["stdio", "streamable_http", "sse"] = "stdio"
     command: str | None = None
@@ -138,7 +212,13 @@ class MCPServerUpsertRequest(BaseModel):
 
 
 class MemoryReplaceRequest(BaseModel):
-    """Payload for `PUT /v1/memory`."""
+    """`PUT /v1/memory` 替换记忆条目接口的请求体模型。
+
+    Attributes:
+        target: 目标记忆文件，取 `"memory"` 或 `"user"`。
+        old_text: 用于定位原条目的旧文本片段，不能为空。
+        content: 替换后的新条目内容，不能为空。
+    """
 
     target: Literal["memory", "user"]
     old_text: str = Field(min_length=1)
@@ -146,27 +226,52 @@ class MemoryReplaceRequest(BaseModel):
 
 
 class MemoryDeleteRequest(BaseModel):
-    """Payload for `DELETE /v1/memory`."""
+    """`DELETE /v1/memory` 删除记忆条目接口的请求体模型。
+
+    Attributes:
+        target: 目标记忆文件，取 `"memory"` 或 `"user"`。
+        old_text: 用于定位待删除条目的文本片段，不能为空。
+    """
 
     target: Literal["memory", "user"]
     old_text: str = Field(min_length=1)
 
 
 class SkillCreateRequest(BaseModel):
-    """Payload for `POST /v1/skills`."""
+    """`POST /v1/skills` 创建用户技能接口的请求体模型。
+
+    Attributes:
+        name: 技能名称，长度 1 到 64 个字符。
+        content: `SKILL.md` 的完整 Markdown 内容，不能为空。
+    """
 
     name: str = Field(min_length=1, max_length=64)
     content: str = Field(min_length=1)
 
 
 class SkillEditRequest(BaseModel):
-    """Payload for `PUT /v1/skills/{name}`."""
+    """`PUT /v1/skills/{name}` 编辑或覆写技能接口的请求体模型。
+
+    Attributes:
+        content: 更新后的 `SKILL.md` 完整内容，不能为空。
+    """
 
     content: str = Field(min_length=1)
 
 
 class ModelUpdateRequest(BaseModel):
-    """Payload for `PUT /v1/model` (write-only `api_key_value` saved to `.env`)."""
+    """`PUT /v1/model` 直接更新主模型配置接口的请求体模型。
+
+    Attributes:
+        primary: 主模型标识（格式如 `openai:gpt-4o`），不能为空。
+        fallbacks: 备用降级模型标识列表。
+        base_url: 可选的自定义 API 基础地址。
+        api_key_env: 存放 API Key 的环境变量名（如 `OPENAI_API_KEY`）。
+        api_key_value: 可选的只写明文 API Key；传入时会写入 `.env` 并注入当前进程环境。
+        temperature: 可选采样温度，范围 0.0 到 2.0。
+        max_tokens: 可选单次响应最大输出 Token 数，至少为 1。
+        reasoning_effort: 可选推理强度参数（如 `low`/`medium`/`high`）。
+    """
 
     primary: str = Field(min_length=1)
     fallbacks: list[str] = Field(default_factory=list)
@@ -179,7 +284,15 @@ class ModelUpdateRequest(BaseModel):
 
 
 class ProviderCreateRequest(BaseModel):
-    """Payload for `POST /v1/providers`."""
+    """`POST /v1/providers` 新建自定义模型服务商接口的请求体模型。
+
+    Attributes:
+        name: 服务商显示名称，不能为空。
+        protocol: 接口协议类型，默认 `"openai"`。
+        base_url: 服务商 API 基础地址。
+        api_key: 可选的初始 API Key，传入时会同步写入 `.env` 与当前进程环境变量。
+        models: 预置在该服务商下的模型 ID 列表。
+    """
 
     name: str = Field(min_length=1)
     protocol: ProviderProtocol = "openai"
@@ -189,7 +302,15 @@ class ProviderCreateRequest(BaseModel):
 
 
 class ProviderUpdateRequest(BaseModel):
-    """Payload for `PUT /v1/providers/{provider_id}`."""
+    """`PUT /v1/providers/{provider_id}` 更新服务商配置接口的请求体模型。
+
+    Attributes:
+        name: 新的服务商显示名称（省略则保持不变）。
+        protocol: 新的接口协议类型（省略则保持不变）。
+        base_url: 新的 API 基础地址（省略则保持不变）。
+        api_key: 可选的新 API Key（传入非空值时覆盖 `.env` 中对应环境变量）。
+        models: 新的模型 ID 列表（省略则保持不变）。
+    """
 
     name: str | None = None
     protocol: ProviderProtocol | None = None
@@ -199,7 +320,13 @@ class ProviderUpdateRequest(BaseModel):
 
 
 class ProviderFetchModelsRequest(BaseModel):
-    """Optional override credentials for testing/fetching models before saving."""
+    """`POST /v1/providers/{provider_id}/fetch-models` 拉取远程模型列表的可选临时覆盖参数。
+
+    Attributes:
+        base_url: 临时测试使用的 API 基础地址，省略时使用已保存地址。
+        api_key: 临时测试使用的 API Key，省略时按安全规则决定是否复用已保存密钥。
+        protocol: 临时测试使用的接口协议，省略时使用已保存协议。
+    """
 
     base_url: str | None = None
     api_key: str | None = None
@@ -207,7 +334,15 @@ class ProviderFetchModelsRequest(BaseModel):
 
 
 class ProviderActivateRequest(BaseModel):
-    """Payload for `POST /v1/providers/{provider_id}/activate`."""
+    """`POST /v1/providers/{provider_id}/activate` 激活指定服务商模型的请求体模型。
+
+    Attributes:
+        model_id: 要激活的模型 ID（不含协议前缀），不能为空。
+        fallbacks: 可选备用模型列表。
+        temperature: 可选采样温度，范围 0.0 到 2.0。
+        max_tokens: 可选单次最大输出 Token 数，至少为 1。
+        reasoning_effort: 可选推理强度参数。
+    """
 
     model_id: str = Field(min_length=1)
     fallbacks: list[str] = Field(default_factory=list)
@@ -217,6 +352,14 @@ class ProviderActivateRequest(BaseModel):
 
 
 def _read_memory_file(path: Path) -> list[str]:
+    """读取单个记忆文件并按 `ENTRY_DELIMITER` 拆分为非空条目列表。
+
+    Args:
+        path: `MEMORY.md` 或 `USER.md` 文件路径。
+
+    Returns:
+        list[str]: 去除首尾空白后的记忆条目列表；文件不存在、读取失败或为空时返回空列表。
+    """
     if not path.is_file():
         return []
     try:
@@ -229,6 +372,14 @@ def _read_memory_file(path: Path) -> list[str]:
 
 
 def _serialized_len(entries: list[str]) -> int:
+    """计算记忆条目列表按 `ENTRY_DELIMITER` 拼接后的序列化字符长度。
+
+    Args:
+        entries: 记忆条目字符串列表。
+
+    Returns:
+        int: 拼接后的总字符数；列表为空时返回 0。
+    """
     if not entries:
         return 0
     return len(ENTRY_DELIMITER.join(entries))
@@ -241,7 +392,28 @@ def _apply_and_persist_model(
     env_var: str | None = None,
     raw_secret: str | None = None,
 ) -> ModelConfig:
-    """Hot-reload `runtime` with `model_cfg`, persist `.env` secret (if given) and `config.yaml`."""
+    """用 `model_cfg` 热更新 `runtime` 的活动模型，并将密钥与配置持久化到 `.env` 与 `config.yaml`。
+
+    功能描述：
+        1. 若同时传入 `raw_secret` 与 `env_var`，先暂存旧值并把新密钥写入 `os.environ`，以便
+           模型构造阶段立即读取；
+        2. 调用 `runtime.update_model_config(model_cfg)` 执行热切换；若失败，立即把 `os.environ`
+           恢复到切换前状态并返回 HTTP 400；
+        3. 热切换成功后把密钥写入 `.env` 并保存最新 `model` 段到 `config.yaml`，写入失败时返回
+           HTTP 500。
+
+    Args:
+        runtime: 需要热更新模型的运行时实例。
+        model_cfg: 目标 `ModelConfig` 配置对象。
+        env_var: 可选的 API Key 环境变量名。
+        raw_secret: 可选的新明文 API Key。
+
+    Returns:
+        ModelConfig: 运行时实际生效后的 `ModelConfig` 对象。
+
+    Raises:
+        HTTPException: 热切换失败抛出 400；已生效但配置文件持久化失败抛出 500。
+    """
     prev_env_val: str | None = None
     env_existed = False
     if raw_secret and env_var:
@@ -278,6 +450,14 @@ def _apply_and_persist_model(
 
 
 def _memory_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    """汇总当前长期记忆与用户偏好文件的条目、字符统计、上限与文件路径。
+
+    Args:
+        runtime: 提供配置与路径信息的运行时实例。
+
+    Returns:
+        dict[str, Any]: 包含 `enabled`、`memory` 与 `user` 三个字段的响应字典。
+    """
     paths = runtime.paths
     mem_cfg = runtime.config.memory
     memory_entries = _read_memory_file(paths.memory_file)
@@ -304,6 +484,15 @@ _REDACTED_PLACEHOLDER = "***"
 
 
 def _redact_mcp_mapping(mapping: dict[str, str]) -> dict[str, str]:
+    """对 MCP 环境变量或请求头字典中疑似敏感键的非空值替换为 `***` 占位符。
+
+    Args:
+        mapping: 原始键值对字典。
+
+    Returns:
+        dict[str, str]: 脱敏后的新字典（键名匹配 `key/token/secret/password/auth/credential`
+        且值非空时替换为 `***`）。
+    """
     return {
         k: (_REDACTED_PLACEHOLDER if _MCP_SECRET_KEY_RE.search(k) and v else v)
         for k, v in mapping.items()
@@ -313,6 +502,15 @@ def _redact_mcp_mapping(mapping: dict[str, str]) -> dict[str, str]:
 def _restore_redacted_mapping(
     submitted: dict[str, str], existing: dict[str, str] | None
 ) -> dict[str, str]:
+    """将前端提交字典中未改动的 `***` 脱敏占位符还原为已有配置中的真实值。
+
+    Args:
+        submitted: 前端表单提交的键值对字典。
+        existing: 当前已保存配置中的对应字典；新增服务时为 `None`。
+
+    Returns:
+        dict[str, str]: 已还原既有敏感值的完整键值对字典。
+    """
     prev = existing or {}
     out: dict[str, str] = {}
     for k, v in submitted.items():
@@ -324,6 +522,15 @@ def _restore_redacted_mapping(
 
 
 def _mcp_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    """构建 `/v1/mcp` 系列接口返回的脱敏 MCP 服务列表与已加载工具名称。
+
+    Args:
+        runtime: 提供当前 `mcp_servers` 配置与已加载 `extra_tools` 的运行时实例。
+
+    Returns:
+        dict[str, Any]: 包含 `mcp_toolset_enabled`、`servers`（按名称排序且敏感字段已脱敏）
+        与 `loaded_tools` 的响应字典。
+    """
     cfg = runtime.config
     servers = []
     for name, srv in sorted(cfg.mcp_servers.items()):
@@ -346,6 +553,24 @@ def _build_mcp_server_config(
     *,
     existing: MCPServerConfig | None = None,
 ) -> MCPServerConfig:
+    """将前端提交的 MCP 参数清洗、还原脱敏值并校验传输层必填项后构造成 `MCPServerConfig`。
+
+    功能描述：
+        即使该服务当前处于禁用状态（`req.enabled=False`），也会临时以 `enabled=True` 调用
+        `build_mcp_connections` 校验传输协议必填字段（如 `stdio` 必须有 `command`，HTTP/SSE
+        必须有 `url`），避免保存无效配置。
+
+    Args:
+        name: 已清洗的 MCP 服务名称。
+        req: 前端提交的 MCP 配置请求体。
+        existing: 同名既有服务配置，用于还原未修改的 `***` 敏感值占位符。
+
+    Returns:
+        MCPServerConfig: 通过校验的 MCP 服务配置对象。
+
+    Raises:
+        ValueError: 缺少对应传输方式必填字段或格式非法时由 `build_mcp_connections` 抛出。
+    """
     cleaned_cmd = req.command.strip() if req.command else None
     cleaned_url = req.url.strip() if req.url else None
     raw_env = {k.strip(): v for k, v in req.env.items() if k.strip()}
@@ -359,12 +584,19 @@ def _build_mcp_server_config(
         headers=_restore_redacted_mapping(raw_headers, existing.headers if existing else None),
         enabled=req.enabled,
     )
-    # Validate required transport fields even if currently toggled disabled
     build_mcp_connections({name: srv.model_copy(update={"enabled": True})})
     return srv
 
 
 def _config_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    """序列化运行时当前的非敏感行为配置（记忆、上下文、技能、安全、工具集、循环护栏与超时）。
+
+    Args:
+        runtime: 当前活跃的 `AgentSessionRuntime` 实例。
+
+    Returns:
+        dict[str, Any]: 供 `/v1/config` 接口返回的只读配置摘要字典。
+    """
     cfg = runtime.config
     return {
         "memory": cfg.memory.model_dump(mode="json"),
@@ -388,6 +620,14 @@ def _config_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
 
 
 def _model_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
+    """序列化当前模型配置与密钥就绪状态（仅暴露环境变量名，不回传任何明文 API Key）。
+
+    Args:
+        runtime: 当前活跃的 `AgentSessionRuntime` 实例。
+
+    Returns:
+        dict[str, Any]: 包含模型参数、`api_key_configured` 布尔标志及 `.env` 已有键名列表的字典。
+    """
     paths = runtime.paths
     model_cfg = runtime.config.model
     env_secrets = load_env_secrets(paths)
@@ -407,6 +647,15 @@ def _model_payload(runtime: AgentSessionRuntime) -> dict[str, Any]:
 
 
 def _providers_payload(runtime: AgentSessionRuntime, store: ProviderStore) -> dict[str, Any]:
+    """组装全部模型服务商列表（含密钥就绪与激活标记）以及当前激活模型摘要。
+
+    Args:
+        runtime: 当前活跃的 `AgentSessionRuntime` 实例。
+        store: 读取 `providers.json` 的 `ProviderStore` 实例。
+
+    Returns:
+        dict[str, Any]: 包含 `providers` 列表与 `active` 当前激活服务商/模型信息的字典。
+    """
     paths = runtime.paths
     active_model = runtime.config.model
     env_secrets = load_env_secrets(paths)
@@ -444,11 +693,25 @@ def mount_web_ui(
     *,
     verify_auth: Callable[..., Any],
 ) -> None:
-    """Attach the Web Workbench SPA (`GET /`), static assets, and management routes to *app*."""
+    """向 `app` 挂载单页 Web 工作台前端资源及所有后台管理 HTTP 路由。
+
+    功能描述：
+        将静态页面（`/`、`/static/{asset_name}`）、工作区与会话子路由，以及安全策略、
+        运行时行为配置、MCP 服务、工作区文件索引、状态巡检、模型与服务商管理、长期记忆
+        和技能管理的全部 `/v1/*` 接口注册到主 FastAPI 应用中；所有管理 API 均挂载
+        `verify_auth` 鉴权依赖。
+
+    Args:
+        app: 由 `create_web_app` 创建的 FastAPI 主应用实例。
+        runtime: 提供配置读写、热切换、记忆、技能与工作区访问的会话运行时。
+        archive: 用于状态用量统计与历史会话检索的归档仓库实例。
+        verify_auth: 注入到各管理接口的 FastAPI 鉴权依赖函数。
+    """
     index_path = _STATIC_DIR / "index.html"
     auth_dep = [Depends(verify_auth)]
 
     def _get_provider_store() -> ProviderStore:
+        """基于当前 `runtime.paths.home` 构造 `providers.json` 存储实例。"""
         return ProviderStore(runtime.paths.home / "providers.json")
 
     app.include_router(build_workspaces_router(runtime, auth_dep=auth_dep))
@@ -456,6 +719,14 @@ def mount_web_ui(
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def web_index() -> HTMLResponse:
+        """返回 Web 工作台单页应用入口 `index.html`（禁用浏览器缓存）。
+
+        Returns:
+            HTMLResponse: 带 `Cache-Control: no-cache` 响应头的首页 HTML。
+
+        Raises:
+            HTTPException: 静态目录下缺少 `index.html` 时返回 404。
+        """
         if not index_path.is_file():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -468,6 +739,21 @@ def mount_web_ui(
 
     @app.get("/static/{asset_name}", include_in_schema=False)
     async def web_static_asset(asset_name: str) -> FileResponse:
+        """安全返回 `luban/web/static/` 目录下的单个静态资源文件。
+
+        功能描述：
+            拒绝包含路径分隔符（`/`、`\\`）或 `.` / `..` 的文件名，并在解析绝对路径后
+            校验目标文件仍位于 `_STATIC_DIR` 之内，防止路径穿越读取任意本机文件。
+
+        Args:
+            asset_name: 请求的静态资源文件名。
+
+        Returns:
+            FileResponse: 按扩展名匹配 MIME 类型并附带 `Cache-Control: no-cache` 的文件响应。
+
+        Raises:
+            HTTPException: 文件名非法、越出静态目录或文件不存在时返回 404。
+        """
         if "/" in asset_name or "\\" in asset_name or asset_name in (".", ".."):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
         asset_path = (_STATIC_DIR / asset_name).resolve()
@@ -482,6 +768,14 @@ def mount_web_ui(
 
     @app.put("/v1/security", dependencies=auth_dep)
     async def update_security_mode(req: SecurityModeUpdateRequest) -> dict[str, Any]:
+        """即时切换当前运行时的 Shell 命令安全审批模式。
+
+        Args:
+            req: 指定目标 `approval_mode`（`deny_dangerous` 或 `auto_allow`）的请求体。
+
+        Returns:
+            dict[str, Any]: 包含生效后的 `approval_mode` 与中文提示 `message`。
+        """
         active_mode = runtime.set_approval_mode(req.approval_mode)
         label = "高危拦截" if active_mode == "deny_dangerous" else "全部放行"
         return {
@@ -491,10 +785,30 @@ def mount_web_ui(
 
     @app.get("/v1/config", dependencies=auth_dep)
     async def get_runtime_config() -> dict[str, Any]:
+        """读取当前运行时的全部非敏感行为配置（记忆、上下文、技能、安全、工具集与循环参数）。
+
+        Returns:
+            dict[str, Any]: 由 `_config_payload` 生成的配置摘要字典。
+        """
         return _config_payload(runtime)
 
     @app.put("/v1/config", dependencies=auth_dep)
     async def update_runtime_config(req: ConfigUpdateRequest) -> dict[str, Any]:
+        """局部更新运行时行为配置，先热生效到 `runtime`，再持久化写回 `config.yaml`。
+
+        功能描述：
+            仅对请求体中显式传入的非 `None` 字段生成补丁；若所有分段均无变更则直接返回
+            当前配置；当包含 `security.approval_mode` 时会同步更新运行中的审批策略实例。
+
+        Args:
+            req: 包含各配置段局部更新字段的 `ConfigUpdateRequest`。
+
+        Returns:
+            dict[str, Any]: 包含提示 `message` 与最新完整配置字段的字典。
+
+        Raises:
+            HTTPException: 配置热生效失败返回 400；已生效但保存 `config.yaml` 失败返回 500。
+        """
         cfg = runtime.config
         updates: dict[str, Any] = {}
         sync_approval = False
@@ -553,7 +867,20 @@ def mount_web_ui(
     async def _apply_mcp_servers(
         new_servers: dict[str, MCPServerConfig],
     ) -> str | None:
-        """Persist `new_servers` to config.yaml and hot-reload MCP tools into `runtime`."""
+        """持久化 `new_servers` 到 `config.yaml`，并尝试热加载 MCP 工具注入 `runtime`。
+
+        功能描述：
+            若存在至少一个启用状态的 MCP 服务且 `toolsets.enabled` 中尚未包含 `"mcp"` 或
+            `"full"`，自动补入 `"mcp"`；先保存配置到 `config.yaml`，再以 15 秒超时连接
+            MCP 服务拉取工具列表。即便远程服务暂时离线导致加载失败，也会保留已保存配置并
+            返回告警文本，不影响配置更新流程。
+
+        Args:
+            new_servers: 更新后的全部 MCP 服务配置字典（按服务名索引）。
+
+        Returns:
+            str | None: 热加载工具失败时返回中文告警信息；全部成功或无启用服务时返回 `None`。
+        """
         cfg = runtime.config
         enabled_toolsets = list(cfg.toolsets.enabled)
         has_enabled = any(s.enabled for s in new_servers.values())
@@ -573,17 +900,34 @@ def mount_web_ui(
             try:
                 async with MCPLoader(new_servers) as loader:
                     loaded_tools = list(await asyncio.wait_for(loader.load_tools(), timeout=15.0))
-            except Exception as exc:  # noqa: BLE001 - keep saved config even if MCP server offline
+            except Exception as exc:  # noqa: BLE001
                 warning = f"配置已保存，但热加载 MCP 工具失败：{exc}"
         runtime.update_config(new_cfg, extra_tools=loaded_tools)
         return warning
 
     @app.get("/v1/mcp", dependencies=auth_dep)
     async def list_mcp_servers() -> dict[str, Any]:
+        """获取当前所有已配置 MCP 服务（敏感字段已脱敏）及已加载工具列表。
+
+        Returns:
+            dict[str, Any]: 由 `_mcp_payload` 构建的 MCP 状态响应字典。
+        """
         return _mcp_payload(runtime)
 
     @app.put("/v1/mcp/{name}", dependencies=auth_dep)
     async def upsert_mcp_server(name: str, req: MCPServerUpsertRequest) -> dict[str, Any]:
+        """新增或覆盖指定名称的 MCP 服务配置，并立即持久化且尝试热重载工具。
+
+        Args:
+            name: MCP 服务名称（仅允许 1-48 位字母、数字、下划线和短横线，且以字母或数字开头）。
+            req: MCP 服务连接参数请求体。
+
+        Returns:
+            dict[str, Any]: 包含 `message`、`warning` 及最新 MCP 状态字典。
+
+        Raises:
+            HTTPException: 服务名称格式不合法或传输层必填字段校验失败时返回 400。
+        """
         cleaned = name.strip()
         if not _MCP_NAME_RE.match(cleaned):
             raise HTTPException(
@@ -606,6 +950,17 @@ def mount_web_ui(
 
     @app.delete("/v1/mcp/{name}", dependencies=auth_dep)
     async def delete_mcp_server(name: str) -> dict[str, Any]:
+        """删除指定名称的 MCP 服务配置并同步刷新运行时已加载的 MCP 工具。
+
+        Args:
+            name: 待删除的 MCP 服务名称。
+
+        Returns:
+            dict[str, Any]: 包含 `message`、`warning` 与删除后的最新 MCP 状态字典。
+
+        Raises:
+            HTTPException: 指定名称的 MCP 服务不存在时返回 404。
+        """
         cleaned = name.strip()
         if cleaned not in runtime.config.mcp_servers:
             raise HTTPException(
@@ -625,6 +980,23 @@ def mount_web_ui(
         name: str,
         req: MCPServerUpsertRequest | None = None,
     ) -> dict[str, Any]:
+        """在不修改配置的前提下探测单个 MCP 服务连通性并列出其提供的工具。
+
+        功能描述：
+            若请求体携带 `req`，使用表单里的临时参数（同时自动还原 `***` 脱敏占位符）进行
+            测试；否则直接读取已保存的同名服务配置。始终强制以 `enabled=True` 发起 15 秒
+            超时连接，返回工具数量、耗时毫秒数与每个工具的名称和截断描述（最多 160 字符）。
+
+        Args:
+            name: 目标 MCP 服务名称。
+            req: 可选的临时覆盖连接参数，供保存前试连使用。
+
+        Returns:
+            dict[str, Any]: 包含 `name`、`count`、`latency_ms` 与 `tools` 列表的探测结果。
+
+        Raises:
+            HTTPException: 未传 `req` 且服务不存在时返回 404；参数非法或连接超时失败返回 400。
+        """
         cleaned = name.strip()
         if req is not None:
             existing_srv = runtime.config.mcp_servers.get(cleaned)
@@ -673,6 +1045,15 @@ def mount_web_ui(
         q: str = Query(default="", max_length=200),
         limit: int = Query(default=60, ge=1, le=200),
     ) -> dict[str, Any]:
+        """按子串模糊过滤当前工作区内的文件与目录路径，供聊天输入框 `@` 自动补全使用。
+
+        Args:
+            q: 可选的不区分大小写过滤子串，最大长度 200。
+            limit: 最多返回的匹配项条数，范围 1 到 200，默认 60。
+
+        Returns:
+            dict[str, Any]: 包含 `workspace` 根目录路径与 `entries`（`{"path", "is_dir"}` 列表）。
+        """
         needle = q.strip().lower()
         entries = list_workspace_paths(runtime.workspace_dir, max_entries=600)
         matched = [
@@ -687,6 +1068,11 @@ def mount_web_ui(
 
     @app.get("/v1/status", dependencies=auth_dep)
     async def inspector_status() -> dict[str, Any]:
+        """汇总运行状态概览，包括活动模型、安全策略、工作区、技能总数与累计 Token 用量。
+
+        Returns:
+            dict[str, Any]: 供顶部状态栏与检视面板展示的运行状态字典。
+        """
         cfg = runtime.config
         usage = archive.get_usage_totals()
         skills = discover_all_skills(
@@ -708,10 +1094,27 @@ def mount_web_ui(
 
     @app.get("/v1/model", dependencies=auth_dep)
     async def get_model_config() -> dict[str, Any]:
+        """读取当前激活模型配置及 API Key 就绪状态（不返回任何明文密钥）。
+
+        Returns:
+            dict[str, Any]: 由 `_model_payload` 生成的模型配置摘要。
+        """
         return _model_payload(runtime)
 
     @app.put("/v1/model", dependencies=auth_dep)
     async def update_model_config(req: ModelUpdateRequest) -> dict[str, Any]:
+        """校验模型参数与可选密钥后热切换活动模型，并持久化写入 `.env` 与 `config.yaml`。
+
+        Args:
+            req: 包含 `primary`、`fallbacks`、`base_url`、`api_key_env` 及可选 `api_key_value` 的请求体。
+
+        Returns:
+            dict[str, Any]: 包含切换结果 `message` 与最新模型摘要字段的字典。
+
+        Raises:
+            HTTPException: 环境变量名不合法、提供了密钥但未填变量名、密钥含换行符或热切换
+                失败时返回 400；写入配置文件失败时返回 500。
+        """
         env_var = req.api_key_env.strip() if req.api_key_env else None
         raw_secret = req.api_key_value.strip() if req.api_key_value else None
         if env_var and not _ENV_KEY_RE.match(env_var):
@@ -749,9 +1152,24 @@ def mount_web_ui(
 
     @app.get("/v1/providers", dependencies=auth_dep)
     async def list_providers_api() -> dict[str, Any]:
+        """获取全部内置与自定义模型服务商列表及当前激活模型状态。
+
+        Returns:
+            dict[str, Any]: 由 `_providers_payload` 生成的服务商与当前模型响应字典。
+        """
         return _providers_payload(runtime, _get_provider_store())
 
     def _auto_activate_if_unconfigured(entry: Any) -> None:
+        """在系统尚未配置可用模型时，尽力自动激活刚保存服务商的首个模型。
+
+        功能描述：
+            仅当 `runtime.is_model_configured` 为 `False`、服务商存在候选模型且所需密钥已
+            就绪（或无需密钥）时触发；尝试将其首个模型热生效并持久化，若中途失败则静默忽略，
+            不影响本次保存服务商接口的成功返回。
+
+        Args:
+            entry: 刚刚创建或更新的 `ProviderEntry` 对象。
+        """
         if runtime.is_model_configured or not entry.models:
             return
         env_secrets = load_env_secrets(runtime.paths)
@@ -772,11 +1190,22 @@ def mount_web_ui(
         )
         try:
             _apply_and_persist_model(runtime, candidate_cfg)
-        except Exception:  # noqa: BLE001 - best-effort auto-activation on first provider save
+        except Exception:  # noqa: BLE001
             return
 
     @app.post("/v1/providers", dependencies=auth_dep)
     async def create_provider_api(req: ProviderCreateRequest) -> dict[str, Any]:
+        """新建一个自定义模型服务商，按需写入 API Key 并在未配置模型时尝试自动激活。
+
+        Args:
+            req: 新建服务商请求体（名称、协议、地址、可选密钥与模型列表）。
+
+        Returns:
+            dict[str, Any]: 包含新生成的 `provider_id` 及最新服务商列表的响应字典。
+
+        Raises:
+            HTTPException: 名称重复、协议/地址非法或密钥写入失败时返回 400。
+        """
         store = _get_provider_store()
         try:
             entry = store.create_provider(
@@ -796,6 +1225,18 @@ def mount_web_ui(
 
     @app.put("/v1/providers/{provider_id}", dependencies=auth_dep)
     async def update_provider_api(provider_id: str, req: ProviderUpdateRequest) -> dict[str, Any]:
+        """更新指定服务商的配置与可选 API Key，并在尚无可用模型时尝试自动激活。
+
+        Args:
+            provider_id: 目标服务商 ID。
+            req: 需要更新的服务商字段请求体。
+
+        Returns:
+            dict[str, Any]: 包含中文提示 `message` 与最新服务商列表的字典。
+
+        Raises:
+            HTTPException: 参数非法或密钥含非法字符时返回 400；服务商不存在时返回 404。
+        """
         store = _get_provider_store()
         try:
             updated = store.update_provider(
@@ -827,6 +1268,17 @@ def mount_web_ui(
 
     @app.delete("/v1/providers/{provider_id}", dependencies=auth_dep)
     async def delete_provider_api(provider_id: str) -> dict[str, Any]:
+        """删除指定的自定义模型服务商（内置服务商不允许删除）。
+
+        Args:
+            provider_id: 待删除的自定义服务商 ID。
+
+        Returns:
+            dict[str, Any]: 包含 `deleted=True` 与更新后的服务商列表字典。
+
+        Raises:
+            HTTPException: 尝试删除受保护的内置服务商返回 400；未找到服务商返回 404。
+        """
         store = _get_provider_store()
         try:
             removed = store.delete_provider(provider_id)
@@ -844,6 +1296,23 @@ def mount_web_ui(
         provider_id: str,
         req: ProviderFetchModelsRequest | None = None,
     ) -> dict[str, Any]:
+        """向目标服务商远程拉取可用模型列表并返回响应耗时。
+
+        功能描述：
+            允许通过可选 `req` 覆盖协议、`base_url` 与 `api_key` 以便保存前测试；为了防止
+            已保存密钥泄露到未知地址，仅当请求未显式提供 `api_key` 且目标 `base_url` 与已
+            保存地址一致（忽略末尾 `/`）时，才会自动附加环境变量或 `.env` 中的持久化密钥。
+
+        Args:
+            provider_id: 目标服务商 ID。
+            req: 可选的临时覆盖连接参数。
+
+        Returns:
+            dict[str, Any]: 包含模型 ID 列表 `models`、延迟 `latency_ms` 与总数 `count`。
+
+        Raises:
+            HTTPException: 服务商不存在返回 404；远程拉取失败或鉴权出错返回 400。
+        """
         store = _get_provider_store()
         entry = store.get_provider(provider_id, runtime.config.model)
         if entry is None:
@@ -854,7 +1323,6 @@ def mount_web_ui(
         base_url = req.base_url.strip() if req and req.base_url is not None else entry.base_url
         protocol = req.protocol if req and req.protocol is not None else entry.protocol
         explicit_key = req.api_key.strip() if req and req.api_key else None
-        # Only attach persisted credentials when querying the persisted base_url
         if explicit_key:
             api_key: str | None = explicit_key
         elif base_url.rstrip("/") == entry.base_url.strip().rstrip("/"):
@@ -880,6 +1348,19 @@ def mount_web_ui(
         provider_id: str,
         req: ProviderActivateRequest,
     ) -> dict[str, Any]:
+        """激活指定服务商下的某个模型，热切换 `runtime` 并将新模型补录进该服务商清单。
+
+        Args:
+            provider_id: 目标服务商 ID。
+            req: 指定 `model_id` 与可选推理参数的激活请求体。
+
+        Returns:
+            dict[str, Any]: 包含切换提示 `message` 与最新服务商/激活模型状态字典。
+
+        Raises:
+            HTTPException: 服务商不存在返回 404；`model_id` 为空白或热切换失败返回 400；
+                持久化配置文件失败返回 500。
+        """
         store = _get_provider_store()
         entry = store.get_provider(provider_id, runtime.config.model)
         if entry is None:
@@ -916,10 +1397,26 @@ def mount_web_ui(
 
     @app.get("/v1/memory", dependencies=auth_dep)
     async def inspector_memory() -> dict[str, Any]:
+        """读取 `MEMORY.md` 与 `USER.md` 的全部记忆条目及容量占用情况。
+
+        Returns:
+            dict[str, Any]: 由 `_memory_payload` 生成的记忆数据字典。
+        """
         return _memory_payload(runtime)
 
     @app.post("/v1/memory", dependencies=auth_dep)
     async def add_memory_entry(req: MemoryAddRequest) -> dict[str, Any]:
+        """向指定的长期记忆文件（`memory` 或 `user`）新增一条记忆条目。
+
+        Args:
+            req: 指定 `target` 与待写入 `content` 的请求体。
+
+        Returns:
+            dict[str, Any]: 包含操作结果 `message` 与最新记忆数据的字典。
+
+        Raises:
+            HTTPException: 写入校验失败（如重复、超容量上限或触发安全检查）时返回 400。
+        """
         store = runtime.bundle.memory_store
         store.reset_turn_failures()
         res = store.add(req.target, req.content)
@@ -932,6 +1429,17 @@ def mount_web_ui(
 
     @app.put("/v1/memory", dependencies=auth_dep)
     async def replace_memory_entry(req: MemoryReplaceRequest) -> dict[str, Any]:
+        """按旧文本匹配并替换指定长期记忆文件中的对应条目。
+
+        Args:
+            req: 包含 `target`、`old_text` 与新内容 `content` 的请求体。
+
+        Returns:
+            dict[str, Any]: 包含操作结果 `message` 与最新记忆数据的字典。
+
+        Raises:
+            HTTPException: 未匹配到唯一条目或替换后超出限制时返回 400。
+        """
         store = runtime.bundle.memory_store
         store.reset_turn_failures()
         res = store.replace(req.target, req.old_text, req.content)
@@ -944,6 +1452,17 @@ def mount_web_ui(
 
     @app.delete("/v1/memory", dependencies=auth_dep)
     async def delete_memory_entry(req: MemoryDeleteRequest) -> dict[str, Any]:
+        """按旧文本匹配并删除指定长期记忆文件中的对应条目。
+
+        Args:
+            req: 包含 `target` 与定位文本 `old_text` 的请求体。
+
+        Returns:
+            dict[str, Any]: 包含操作结果 `message` 与最新记忆数据的字典。
+
+        Raises:
+            HTTPException: 未匹配到条目或删除操作失败时返回 400。
+        """
         store = runtime.bundle.memory_store
         store.reset_turn_failures()
         res = store.remove(req.target, req.old_text)
@@ -956,6 +1475,11 @@ def mount_web_ui(
 
     @app.get("/v1/skills", dependencies=auth_dep)
     async def inspector_skills() -> dict[str, Any]:
+        """发现并列出当前所有可用技能（合并用户目录、扩展目录与内置默认技能）。
+
+        Returns:
+            dict[str, Any]: 包含技能元数据列表的 `{"skills": [...]}`。
+        """
         skills = discover_all_skills(
             runtime.paths.skills_dir,
             extra_dirs=runtime.config.skills.extra_dirs,
@@ -965,6 +1489,17 @@ def mount_web_ui(
 
     @app.get("/v1/skills/{name}", dependencies=auth_dep)
     async def inspector_skill_detail(name: str) -> dict[str, Any]:
+        """跨用户、扩展与内置目录读取单个技能的来源标识和完整 `SKILL.md` 正文。
+
+        Args:
+            name: 目标技能名称。
+
+        Returns:
+            dict[str, Any]: 包含 `name`、`source` 与 `content` 的技能详情字典。
+
+        Raises:
+            HTTPException: 所有技能目录中均未找到该技能时返回 404。
+        """
         found = read_skill_across_dirs(
             name,
             runtime.paths.skills_dir,
@@ -980,6 +1515,17 @@ def mount_web_ui(
 
     @app.post("/v1/skills", dependencies=auth_dep)
     async def create_skill(req: SkillCreateRequest) -> dict[str, Any]:
+        """在用户技能目录下创建新技能。
+
+        Args:
+            req: 包含技能名称 `name` 与完整文档 `content` 的请求体。
+
+        Returns:
+            dict[str, Any]: 包含 `name`、`message` 与 `source="user"` 的创建结果字典。
+
+        Raises:
+            HTTPException: 技能名非法、重名或内容校验失败时返回 400。
+        """
         manager = runtime.bundle.skill_manager
         res = manager.create(req.name.strip(), req.content)
         if not res.success:
@@ -991,6 +1537,18 @@ def mount_web_ui(
 
     @app.put("/v1/skills/{name}", dependencies=auth_dep)
     async def update_skill(name: str, req: SkillEditRequest) -> dict[str, Any]:
+        """更新指定技能内容；若该技能此前仅存在于内置目录，则在用户目录创建覆写副本。
+
+        Args:
+            name: 目标技能名称。
+            req: 包含最新 `SKILL.md` 正文的请求体。
+
+        Returns:
+            dict[str, Any]: 包含 `name`、`message` 与 `source="user"` 的更新结果字典。
+
+        Raises:
+            HTTPException: 编辑或创建覆写副本校验失败时返回 400。
+        """
         manager = runtime.bundle.skill_manager
         user_exists = manager.read_skill(name) is not None
         res = manager.edit(name, req.content) if user_exists else manager.create(name, req.content)
@@ -1003,6 +1561,18 @@ def mount_web_ui(
 
     @app.delete("/v1/skills/{name}", dependencies=auth_dep)
     async def delete_skill(name: str) -> dict[str, Any]:
+        """删除用户技能目录下的指定技能，拒绝删除只读的内置默认技能。
+
+        Args:
+            name: 待删除的技能名称。
+
+        Returns:
+            dict[str, Any]: 包含 `name` 与操作提示 `message` 的字典。
+
+        Raises:
+            HTTPException: 目标仅存在于内置默认技能目录时返回 400；所有目录均不存在时
+                返回 404；删除执行失败时返回 400。
+        """
         manager = runtime.bundle.skill_manager
         if manager.read_skill(name) is None:
             if DEFAULT_SKILLS_DIR.is_dir() and SkillManager(DEFAULT_SKILLS_DIR).read_skill(name):

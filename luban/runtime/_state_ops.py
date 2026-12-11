@@ -1,4 +1,19 @@
-"""Checkpoint undo/compress and HITL interrupt helpers for `AgentSessionRuntime`."""
+"""LangGraph 状态底层操作辅助模块：负责事件派发、HITL 审批恢复、检查点撤销与手动上下文压缩。
+
+背景与痛点：
+    `AgentSessionRuntime` 除了管理对话主循环外，还要处理三类贴近 LangGraph 图状态细节的操作：
+    1. 人工审批中断恢复：需要把 `Interrupt` 转成 `ApprovalRequired` 收集决策，并且不能在恢复
+       被校验通过前就提前把命令写入白名单，以免审批中途失败时污染 `ApprovalPolicy`；
+    2. 按检查点撤销（`/undo`）：既要跳过内部合成的 `HumanMessage` 找到上一条真实用户输入，
+       又要同步恢复 `_RESTORABLE_CHANNELS` 中各中间件私有状态，并保持 `active_archive_session_id`
+       与数据库当前活跃分段一致；
+    3. 手动压缩上下文（`/compact`）：需要只针对上次压缩点之后的新增有效消息生成摘要，写回
+       `_summarization_event`，并在 `SessionArchive` 中把归档分段切分到新段（如 `S1 → S2`）。
+
+核心设计：
+    将这些直接读写 LangGraph checkpoint 状态与 `SessionArchive` 的纯函数逻辑拆出到本模块，
+    让 `session.py` 聚焦于会话生命周期、流式事件编排与异常恢复。
+"""
 
 from __future__ import annotations
 
@@ -62,7 +77,12 @@ from luban.utils import extract_text
 
 
 async def emit_event(on_event: EventCallback | None, event: RuntimeEvent) -> None:
-    """Invoke a sync or async `RuntimeEvent` callback if configured."""
+    """若已配置回调函数 `on_event`，同步或异步派发一条运行时事件。
+
+    Args:
+        on_event: 调用方传入的事件回调（支持普通函数或协程函数），为 `None` 时直接跳过。
+        event: 待发送的 `RuntimeEvent` 实例。
+    """
     if on_event is None:
         return
     maybe = on_event(event)
@@ -71,10 +91,36 @@ async def emit_event(on_event: EventCallback | None, event: RuntimeEvent) -> Non
 
 
 def _is_user_human_message(msg: AnyMessage) -> bool:
+    """判断消息是否为用户真实输入的 `HumanMessage`（排除中间件内部合成消息）。
+
+    功能描述：
+        压缩摘要、学习提醒、Pin 技能等内部注入消息同样使用 `HumanMessage`，但会在
+        `additional_kwargs["lc_source"]` 标记来源；此处仅把未设置 `lc_source` 的 `HumanMessage`
+        视为真实用户提问，供 `/undo` 定位上一轮起点。
+
+    Args:
+        msg: 待判断的 LangChain 消息对象。
+
+    Returns:
+        bool: 是真实用户输入消息时返回 `True`，否则返回 `False`。
+    """
     return isinstance(msg, HumanMessage) and not msg.additional_kwargs.get("lc_source")
 
 
 def _resolve_event_cutoff(messages: list[AnyMessage], event: Mapping[str, Any]) -> int:
+    """解析 `_summarization_event` 在当前 `messages` 列表中对应的截断下标。
+
+    功能描述：
+        优先按 `event["cutoff_message_id"]` 在 `messages` 中精确定位对应消息的下标；若缺失或
+        未找到匹配 ID，则退回使用 `event["cutoff_index"]`（非整型时兜底为 `0`）。
+
+    Args:
+        messages: 当前 LangGraph 状态中的完整消息列表。
+        event: 上一次压缩写入的 `_summarization_event` 映射。
+
+    Returns:
+        int: 截断点下标（表示该下标之前的原始消息已被压缩摘要替代）。
+    """
     cutoff_id = event.get("cutoff_message_id")
     if isinstance(cutoff_id, str) and cutoff_id:
         for idx, msg in enumerate(messages):
@@ -88,6 +134,20 @@ def _effective_messages_for_summary(
     messages: list[AnyMessage],
     event: Mapping[str, Any] | None,
 ) -> tuple[list[AnyMessage], bool]:
+    """计算当前模型实际可见的有效消息列表，并判断是否已处于最新压缩点。
+
+    功能描述：
+        若尚未发生过压缩（`event` 为 `None` 或不含合法 `summary_message`），返回全量 `messages`；
+        若存在上次压缩摘要，则按截断下标拼接 `[summary_message, *messages[cutoff:]]`。当
+        `cutoff >= len(messages)` 时，说明上次压缩之后没有新消息产生，第二个返回值标记为 `True`。
+
+    Args:
+        messages: LangGraph 状态里的完整 `messages` 列表。
+        event: 状态里的 `_summarization_event` 字典，未压缩过时为 `None`。
+
+    Returns:
+        tuple[list[AnyMessage], bool]: `(有效消息列表, 是否已在末尾且无新增消息)`。
+    """
     if not messages:
         return [], False
     if event is None or not isinstance(event.get("summary_message"), HumanMessage):
@@ -99,6 +159,18 @@ def _effective_messages_for_summary(
 
 
 def _format_transcript_for_summary(messages: Sequence[AnyMessage]) -> str:
+    """将有效消息序列格式化为供摘要模型阅读的纯文本对话稿。
+
+    功能描述：
+        逐条提取非空文本并按 `"<TYPE>: <前1500字符>"` 拼接；若全部消息都没有可读文本，返回
+        `"(empty conversation)"`。
+
+    Args:
+        messages: 待参与压缩总结的有效消息序列。
+
+    Returns:
+        str: 拼接后的多行对话稿文本。
+    """
     lines: list[str] = []
     for msg in messages:
         text = extract_text(msg.content).strip()
@@ -109,6 +181,18 @@ def _format_transcript_for_summary(messages: Sequence[AnyMessage]) -> str:
 
 
 def _fallback_summary(messages: Sequence[AnyMessage]) -> str:
+    """在摘要模型调用失败或返回空内容时，生成确定性的兜底简明摘要。
+
+    功能描述：
+        从 `messages` 中筛选 `HumanMessage` 和 `AIMessage`，截取每条前 120 字符，最多保留
+        最近 6 条并用 `" | "` 连接；若无可提取文本则返回固定英文兜底说明。
+
+    Args:
+        messages: 待汇总的有效消息序列。
+
+    Returns:
+        str: 兜底摘要字符串。
+    """
     snippets: list[str] = []
     for msg in messages:
         if isinstance(msg, (HumanMessage, AIMessage)):
@@ -120,7 +204,12 @@ def _fallback_summary(messages: Sequence[AnyMessage]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class PendingApproval:
-    """Deferred allowlist update applied after `HumanInTheLoopMiddleware` finishes resume."""
+    """暂存的白名单授权记录，待 `HumanInTheLoopMiddleware` 恢复校验通过后再写入策略。
+
+    Attributes:
+        kind: 授权范围，`"session"` 表示仅在当前 `thread_id` 内生效，`"permanent"` 表示永久生效。
+        command: 用户批准放行的原始 Shell 命令字符串。
+    """
 
     kind: Literal["session", "permanent"]
     command: str
@@ -133,7 +222,18 @@ async def apply_pending_approvals(
     *,
     on_event: EventCallback | None,
 ) -> None:
-    """Apply deferred session/permanent approvals after HITL resume validation."""
+    """在 HITL 恢复流程通过校验后，批量提交暂存的会话级或永久白名单授权。
+
+    功能描述：
+        先复制并清空 `pending_approvals` 避免重复写入，再逐条调用 `approval_policy` 的
+        `approve_for_session` 或 `approve_permanently`，并通过 `on_event` 发出 `StatusNotice`。
+
+    Args:
+        approval_policy: 当前 Agent 实例使用的安全审批策略对象。
+        pending_approvals: 待生效的 `PendingApproval` 列表（调用后会被原地清空）。
+        thread_id: 当前会话线程 ID，供会话级白名单绑定作用域。
+        on_event: 可选事件回调，用于推送授权成功通知。
+    """
     if not pending_approvals:
         return
     batch = list(pending_approvals)
@@ -158,6 +258,24 @@ async def _decide_hitl_payload(
     on_event: EventCallback | None,
     approval_handler: ApprovalHandler | None,
 ) -> dict[str, Any]:
+    """处理单个 HITL 中断内的全部 `action_requests`，返回供 LangGraph 恢复的决策字典。
+
+    功能描述：
+        依次遍历 `hitl_payload["action_requests"]`：先构造并派发 `ApprovalRequired` 事件；若未配置
+        `approval_handler` 则自动拒绝，否则调用审批回调（兼容同步和异步）获取 `ApprovalDecision`。
+        最后把 `approve` / `approve_session` / `approve_permanent` / `edit` / `reject` 映射成
+        `HumanInTheLoopMiddleware` 期望的决策格式，并将需要写入白名单的命令追加到
+        `pending_approvals` 延迟生效。
+
+    Args:
+        hitl_payload: 单个 `Interrupt.value` 字典，包含 `action_requests` 列表。
+        pending_approvals: 用于收集会话级/永久白名单授权的可变列表。
+        on_event: 可选事件回调，用于推送 `ApprovalRequired`。
+        approval_handler: 调用方提供的审批处理函数；为 `None` 时一律拒绝。
+
+    Returns:
+        dict[str, Any]: 形如 `{"decisions": [...]}` 的恢复决策字典。
+    """
     action_requests = list(hitl_payload.get("action_requests") or ())
     decisions: list[dict[str, Any]] = []
     for idx, action_req in enumerate(action_requests):
@@ -222,7 +340,21 @@ async def resolve_hitl_interrupts(
     on_event: EventCallback | None,
     approval_handler: ApprovalHandler | None,
 ) -> tuple[Command[Any], list[PendingApproval]]:
-    """Translate pending `Interrupt` payloads into `Command(resume=...)` and deferred approvals."""
+    """将 LangGraph 待处理的一组 `Interrupt` 转为 `Command(resume=...)` 与暂存白名单列表。
+
+    功能描述：
+        当仅有一个中断时直接将决策字典传入 `Command(resume=decision_payload)`；存在多个并行中断时，
+        按 `interrupt.id` 组装映射传入 `Command(resume=resume_map)`，同时汇总所有待延后提交的
+        `PendingApproval`。
+
+    Args:
+        interrupts: 来自 `graph.aget_state(...).interrupts` 的中断元组。
+        on_event: 可选事件回调，用于推送每个动作的 `ApprovalRequired`。
+        approval_handler: 调用方提供的审批处理回调。
+
+    Returns:
+        tuple[Command[Any], list[PendingApproval]]: `(恢复命令对象, 暂存白名单列表)`。
+    """
     pending_approvals: list[PendingApproval] = []
     if len(interrupts) == 1:
         payload = interrupts[0].value if isinstance(interrupts[0].value, Mapping) else {}
@@ -247,6 +379,19 @@ async def resolve_hitl_interrupts(
 
 
 def _resolve_terminal_node(graph: CompiledStateGraph[Any, Any, Any, Any]) -> str | None:
+    """查找编译后状态图中直连 `END` 的终止节点名称。
+
+    功能描述：
+        通过 `aupdate_state(..., as_node=terminal_node)` 写回撤销或修复状态时，需要指定一个
+        出边直达 `END` 的节点，确保更新后的图状态不会残留待执行后继节点。若存在多个候选节点，
+        按名称字典序取最后一个；找不到时返回 `None`。
+
+    Args:
+        graph: 已编译的 LangGraph `CompiledStateGraph` 实例。
+
+    Returns:
+        str | None: 终止节点名，无法确定时返回 `None`。
+    """
     builder = getattr(graph, "builder", None)
     edges = getattr(builder, "edges", None)
     if not edges:
@@ -262,7 +407,26 @@ async def undo_last_turn_on_graph(
     session_archive: SessionArchive,
     thread_id: str,
 ) -> tuple[str, str | None]:
-    """Walk checkpoint history back before the latest user message and restore state."""
+    """沿检查点历史回退到最近一条真实用户提问之前的状态，并返回提示与被撤销的原提问。
+
+    功能描述：
+        1. 从当前 `state["messages"]` 倒序定位最近一条真实用户 `HumanMessage`；
+        2. 逆序遍历 `graph.aget_state_history`，找到刚不包含该消息的前驱快照 `prior_snapshot`；
+        3. 用 `RemoveMessage(id=REMOVE_ALL_MESSAGES)` + `prior_messages` 重置消息列表，用
+           `Overwrite` 恢复 `pinned_skills`，并逐个回滚 `_RESTORABLE_CHANNELS` 中已注册的中间件状态；
+        4. 对 `active_archive_session_id`，优先与 `session_archive.get_active_session_for_thread`
+           对齐，避免回退后把新消息写进已关闭的旧分段；
+        5. 通过终止节点（或 `as_node=END` 兜底）提交 `aupdate_state`，让图停留在完整结束态。
+
+    Args:
+        graph: 已编译的 LangGraph 状态图。
+        session_archive: SQLite 会话归档实例，用于校准当前活跃归档分段 ID。
+        thread_id: 目标会话线程 ID。
+
+    Returns:
+        tuple[str, str | None]: `(面向用户的中文提示, 被撤销的用户原提问文本)`；无可回退轮次时
+            第二项为 `None`。
+    """
     config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     state = await graph.aget_state(config)
     current_values = state.values if isinstance(state.values, Mapping) else {}
@@ -338,7 +502,30 @@ async def compress_thread_on_graph(
     *,
     focus: str | None = None,
 ) -> str:
-    """Generate a summary, write `_summarization_event`, and split archive lineage."""
+    """主动压缩指定线程的上下文历史、写入 `_summarization_event` 并切分归档分段。
+
+    功能描述：
+        1. 若当前存在未处理的审批中断、无消息或上次压缩后没有新增消息，直接返回中文提示不执行压缩；
+        2. 通过 `_effective_messages_for_summary` 取出当前有效消息并估算压缩前 Token 数，调用
+           `model_override` 或按 `config.model` 创建的模型生成摘要（支持 `focus` 聚焦要求）；若模型
+           调用异常或返回空文本，自动退回 `_fallback_summary`；
+        3. 构造带 `lc_source="summarization"` 标记的摘要 `HumanMessage` 和 `SummarizationEvent`；
+        4. 调用 `session_archive.split_session_on_compression` 将当前归档分段切分到新分段
+           （`S1 → S2`），再同步更新图状态里的 `_summarization_event`、`last_summarization_cutoff`、
+           `active_archive_session_id` 和 `archived_message_count`。
+
+    Args:
+        graph: 已编译的 LangGraph 状态图。
+        session_archive: SQLite 会话归档实例。
+        config: 当前全局配置（在未传 `model_override` 时用于实例化摘要模型）。
+        model_override: 可选的显式覆盖聊天模型（常用于测试或自定义注入）。
+        model_name: 记录到新归档分段上的模型标识名。
+        thread_id: 目标会话线程 ID。
+        focus: 可选的摘要重点提示（对应 `/compact <聚焦说明>`）。
+
+    Returns:
+        str: 描述压缩条数、Token 变化与新分段 ID 的中文结果文本，或跳过压缩的原因说明。
+    """
     run_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     state = await graph.aget_state(run_cfg)
     if state.interrupts:
@@ -372,7 +559,7 @@ async def compress_thread_on_graph(
             ]
         )
         summary_text = extract_text(getattr(response, "content", "")).strip()
-    except Exception as exc:  # noqa: BLE001 - fall back to deterministic summary on model error
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
             "Compression model call failed for thread %s; using fallback summary: %s",
             thread_id,

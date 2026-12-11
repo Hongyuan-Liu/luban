@@ -1,4 +1,8 @@
-"""Agent assembly package for Luban."""
+"""Luban 智能体装配包的公共导出入口。
+
+本模块统一聚合智能体核心装配能力，包括内置技能目录常量、虚拟文件系统后端构造、
+聊天模型工厂、默认及通用子代理构造以及顶层 Agent 工厂入口，方便运行时与测试层按包名导入。
+"""
 
 from __future__ import annotations
 

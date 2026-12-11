@@ -102,8 +102,6 @@ class UnconfiguredChatModel(BaseChatModel):
         raise ModelNotConfiguredError(self.reason)
 
 
-# 各主流 LLM SDK（OpenAI / Anthropic / Google / ADC）在缺少 API Key 或默认凭证时
-# 报错文案中常见的小写特征片段，用于跨厂商统一识别“未配置凭证”类异常。
 _CREDENTIAL_ERROR_MARKERS: tuple[str, ...] = (
     "missing credentials",
     "api_key",
@@ -155,7 +153,6 @@ def format_unconfigured_hint(config: ModelConfig, primary_spec: str) -> str:
     Returns:
         str: 多行中文配置指引文本。
     """
-    # 环境变量名推导优先级：显式配置 > 按厂商前缀推断 > 默认 OPENAI_API_KEY
     env_hint = config.api_key_env
     if not env_hint:
         if primary_spec.startswith("anthropic:"):
@@ -276,12 +273,10 @@ def create_chat_model(
         ImportError: 当所选协议依赖的可选集成包未安装时抛出。
         Exception: 未开启 `allow_unconfigured` 或遇到非缺失凭证类错误时向上透传。
     """
-    # 步骤 1：解析主模型标识，支持调用方临时覆写主模型
     primary_spec = (model_override or config.primary).strip()
     if not primary_spec:
         raise ValueError("Model identifier must not be empty.")
 
-    # 步骤 2：构建公共参数并实例化主模型；若允许零配置且仅因缺少凭证失败，则降级为占位模型
     kwargs = _build_init_kwargs(config)
     try:
         primary = cast(BaseChatModel, _init_model_or_hint(primary_spec, kwargs))
@@ -293,7 +288,6 @@ def create_chat_model(
             )
         raise
 
-    # 步骤 3：对备选模型做保序去重（利用 dict.fromkeys），并过滤空串及与主模型重复的项
     fallback_specs = list(
         dict.fromkeys(
             spec.strip()
@@ -304,7 +298,6 @@ def create_chat_model(
     if not fallback_specs:
         return primary
 
-    # 步骤 4：依次实例化备选模型；零配置模式下跳过未配 Key 的备选项，避免拖垮已就绪的主模型
     fallback_models: list[Any] = []
     for spec in fallback_specs:
         try:

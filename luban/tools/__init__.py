@@ -1,4 +1,11 @@
-"""Tools extension layer: registry, built-in domain tools, and MCP loader."""
+"""Luban 工具扩展层公共导出入口。
+
+本模块集中导出工具注册中心（`ToolsetRegistry`、`ToolSpec`、`ToolContext`、`TOOLSETS`、
+`build_default_registry`）、内置领域工具工厂函数（`create_memory_tool`、
+`create_session_search_tool`、`create_skill_manage_tool`、`create_web_fetch_tool`）、
+URL 安全校验函数（`validate_public_http_url`），以及外部 MCP 工具加载组件（`MCPLoader`、
+`build_mcp_connections`、`open_mcp_tools`），供 Agent 组装与 CLI/Web 入口统一导入。
+"""
 
 from luban.tools.mcp_loader import (
     MCPLoader,

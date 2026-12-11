@@ -53,9 +53,6 @@ from luban.skills import SkillManager
 from luban.storage import SessionArchive
 from luban.tools import ToolContext, build_default_registry
 
-# 极简基础系统提示词：仅声明角色定位、虚拟路径 `/` 与 Shell `execute` 的语义边界、
-# `grep` 正则能力以及子代理委派边界，避免臃肿套话占用窗口；
-# 项目规则、长期记忆与技能索引均由后续中间件分层注入并做首轮冻结。
 _LUBAN_BASE_SYSTEM_PROMPT = (
     "You are Luban, a helpful, accurate, and security-conscious coding and research assistant.\n\n"
     "Tool & Execution Guidelines:\n"
@@ -144,9 +141,9 @@ def _resolve_model_label(active_model: BaseChatModel, config: LubanConfig, passe
 
 
 def _build_summarization_middleware(
-    model: BaseChatModel,  # 裸主聊天模型：既提供 profile 上下文上限，也负责生成压缩摘要
-    backend: CompositeBackend,  # 组合虚拟后端：压缩前先把完整旧历史落盘归档到 /conversation_history/
-    auto_compact_threshold: float,  # 触发自动压缩的窗口比例阈值（来自 config.context，默认 0.5）
+    model: BaseChatModel,
+    backend: CompositeBackend,
+    auto_compact_threshold: float,
 ) -> SummarizationMiddleware:
     """根据模型上下文能力与 Luban 配置构造上下文自动摘要压缩中间件。
 
@@ -157,7 +154,7 @@ def _build_summarization_middleware(
         - 阶段 1（轻量免费瘦身）：将 `keep` 保护区之外旧消息里的超长工具参数（>2000 字符）
           截断为占位文本，若已降回阈值以下则跳过 LLM 摘要；
         - 阶段 2（无损归档 + LLM 摘要）：仍超标时，先通过 `backend` 将待压缩的完整旧对话
-          落盘保存到 `/conversation_history/`，再调用 `model` 生成结构化摘要（附带归档路径），
+          写入保存到 `/conversation_history/`，再调用 `model` 生成结构化摘要（附带归档路径），
           并通过 `_summarization_event` 游标替换后续请求视图，不删除底层原始 `state["messages"]`。
 
         本函数按三步组装该中间件：
@@ -170,42 +167,37 @@ def _build_summarization_middleware(
     Args:
         model: 解包后的裸主聊天模型实例（不能是 `RunnableWithFallbacks`，需保留 `profile`
             元数据以便准确读取上下文窗口上限），同时在压缩时被调用以生成摘要文本。
-        backend: 复合虚拟文件系统后端，用于在压缩前将旧历史完整落盘归档，供模型后续按路径
+        backend: 复合虚拟文件系统后端，用于在压缩前将旧历史完整写入归档，供模型后续按路径
             `read_file` 回查细节。
         auto_compact_threshold: 自动触发压缩的上下文占用比例阈值（如 `0.5` 表示达到上下文
             窗口 50% 时触发压缩）。
 
     Returns:
-        SummarizationMiddleware: 已绑定模型、落盘后端、触发阈值、保留策略与参数截断配置的
+        SummarizationMiddleware: 已绑定模型、文件后端、触发阈值、保留策略与参数截断配置的
         摘要压缩中间件实例。
     """
-    # 步骤 1：获取 SDK 默认保留/截断策略，并判断模型是否提供真实的上下文窗口上限
     defaults = compute_summarization_defaults(model)
     has_profile = isinstance(model.profile, Mapping) and isinstance(
         model.profile.get("max_input_tokens"), int
     )
 
-    # 步骤 2：根据是否存在窗口上限，确定摘要压缩与旧工具参数截断的触发阈值
     if has_profile:
-        # 已知真实上限：按窗口比例触发，并覆写参数截断的触发比例
         trigger: Any = ("fraction", auto_compact_threshold)
         truncate_args: Any = {
             **(defaults["truncate_args_settings"] or {}),
             "trigger": ("fraction", auto_compact_threshold),
         }
     else:
-        # 未知上限：按 200k 基准换算为固定 Token 阈值，参数截断沿用 SDK 默认值
         trigger = ("tokens", max(1, int(200_000 * auto_compact_threshold)))
         truncate_args = defaults["truncate_args_settings"]
 
-    # 步骤 3：组装并返回摘要压缩中间件
     return SummarizationMiddleware(
-        model=model,                            # 用于读取上下文上限及生成摘要文本
-        backend=backend,                        # 压缩前先将旧历史完整归档到 /conversation_history/
-        trigger=trigger,                        # 达到此比例或 Token 水位线时触发摘要压缩
-        keep=defaults["keep"],                  # 压缩后原封不动保留的最近对话窗口（不压进摘要）
-        trim_tokens_to_summarize=None,          # 显式置 None 以覆盖 SDK 默认的 4000 Token 上限，避免更早历史未参与总结即被丢弃
-        truncate_args_settings=truncate_args,   # 旧消息超长工具参数（>2000 字符）的截断策略
+        model=model,
+        backend=backend,
+        trigger=trigger,
+        keep=defaults["keep"],
+        trim_tokens_to_summarize=None,
+        truncate_args_settings=truncate_args,
     )
 
 
@@ -260,27 +252,19 @@ def build_luban_agent(
         LubanAgentBundle: 包含已编译 `graph`、虚拟 `backend`、核心领域服务以及模型凭据
         就绪状态的装配结果包，供 `AgentSessionRuntime` 统一调度与热重建。
     """
-    # 前置准备：确保本地记忆、技能、归档等基础目录已创建
     paths.ensure_dirs()
 
-    # ------------------------------------------------------------------
-    # 步骤 1：初始化核心领域服务（长期记忆、技能管理、会话归档、安全策略）
-    # ------------------------------------------------------------------
-    # 有界长期记忆存储，负责 MEMORY.md / USER.md 的并发安全读写与字符预算控制
     memory_store = CuratedMemoryStore(
         paths.memories_dir,
         memory_char_limit=config.memory.memory_char_limit,
         user_char_limit=config.memory.user_char_limit,
     )
-    # 技能生命周期管理器，负责用户技能目录中的 SKILL.md 增删改查与安全检查
     skill_manager = SkillManager(
         paths.skills_dir,
         guard_agent_created=config.skills.guard_agent_created,
     )
-    # SQLite FTS5 会话归档库，优先复用外层传入实例以共享连接
     archive = session_archive if session_archive is not None else SessionArchive(paths.archive_db)
 
-    # 构造安全审批策略：需要覆写审批模式时拷贝配置副本，避免污染调用方的 config
     security_cfg = (
         config.security
         if approval_mode_override is None
@@ -288,44 +272,26 @@ def build_luban_agent(
     )
     approval_policy = ApprovalPolicy(security_cfg, paths=paths)
 
-    # ------------------------------------------------------------------
-    # 步骤 2：构建虚拟文件系统并挂载只读技能目录
-    # ------------------------------------------------------------------
-    # 将 workspace_dir 映射为 `/`（读写模式附带正则 grep 与 Shell 执行），同时挂载
-    # `/memories/`、`/skills/`、`/builtin-skills/` 并配置写拒绝权限，防止绕过领域工具直写
     backend, permissions = build_luban_backend(
         workspace_dir,
         paths,
         shell_timeout=config.shell_timeout,
         read_only=read_only_backend,
     )
-    # 将配置中的额外技能目录挂载为只读虚拟路由，并按优先级汇总所有技能来源路径
     skill_sources = mount_extra_skill_dirs(backend, permissions, config.skills.extra_dirs)
 
-    # ------------------------------------------------------------------
-    # 步骤 3：构造模型并拆分主模型与备用降级链
-    # ------------------------------------------------------------------
-    # 优先使用外部传入模型；否则依据 config.model 实例化（缺凭据时可按需返回占位模型）
     candidate_model = (
         model
         if model is not None
         else create_chat_model(config.model, allow_unconfigured=allow_unconfigured_model)
     )
-    # 将 RunnableWithFallbacks 拆解为裸主模型 + 备用模型列表：
-    # 裸主模型保留 profile 元数据（供上下文压缩计算阈值），备用链交由 ModelFallbackMiddleware 管理
     active_model, fallback_models = unwrap_chat_model(candidate_model)
-    # 记录模型是否已完成凭据配置及未配置提示，供上层 UI 决定引导策略
     model_configured = not isinstance(active_model, UnconfiguredChatModel)
     unconfigured_reason = (
         active_model.reason if isinstance(active_model, UnconfiguredChatModel) else None
     )
-    # 解析展示用的模型名称标签，写入会话归档记录
     model_label = _resolve_model_label(active_model, config, passed=model is not None)
 
-    # ------------------------------------------------------------------
-    # 步骤 4：装配领域工具与子代理
-    # ------------------------------------------------------------------
-    # 打包领域服务上下文并按白名单与扩展项构建领域工具（文件与 Shell 工具由下方中间件注入）
     tool_ctx = ToolContext(
         config=config,
         memory_store=memory_store,
@@ -337,10 +303,8 @@ def build_luban_agent(
         enabled_toolsets=enabled_toolsets,
         extra_tools=extra_tools,
     )
-    # 按开关决定是否启用子代理体系：启用时组合通用子代理与默认只读子代理（researcher/reviewer）
     if config.toolsets.subagents_enabled:
         subagents = [
-            # 显式覆写通用子代理，确保其继承安全审批、技能策略、降级链与循环熔断
             build_general_purpose_subagent(
                 model=active_model,
                 backend=backend,
@@ -351,7 +315,6 @@ def build_luban_agent(
                 fallback_models=fallback_models,
                 max_consecutive_tool_failures=config.loop.max_consecutive_tool_failures,
             ),
-            # 构建内置隔离型只读子代理（跨源调研 researcher、独立代码评审 reviewer）
             *build_default_subagents(
                 tool_ctx,
                 model=active_model,
@@ -365,11 +328,6 @@ def build_luban_agent(
     else:
         subagents = []
 
-    # ------------------------------------------------------------------
-    # 步骤 5：按职责拼装正交 Middleware 管道
-    # （同名中间件会在 create_deep_agent 中原地替换 DeepAgents 默认槽位）
-    # ------------------------------------------------------------------
-    # 5.1 上下文自动摘要压缩：在对话接近上下文窗口比例/Token 阈值时触发压缩
     middlewares: list[AgentMiddleware[Any, Any, Any]] = [
         _build_summarization_middleware(
             active_model,
@@ -377,7 +335,6 @@ def build_luban_agent(
             config.context.auto_compact_threshold,
         )
     ]
-    # 5.2 文件系统与 Shell 工具中间件：只读模式仅暴露读工具，读写模式绑定权限并说明正则 grep
     if read_only_backend:
         middlewares.append(_build_read_only_fs_middleware(backend))
     else:
@@ -393,11 +350,9 @@ def build_luban_agent(
                 },
             )
         )
-    # 5.3 关闭子代理时，用同名占位中间件替换默认 SubAgentMiddleware，彻底移除内置 task 工具
     if not config.toolsets.subagents_enabled:
         middlewares.append(_DisabledSubAgentMiddleware())
 
-    # 5.4 首轮冻结项目规则上下文，稳定系统前缀以守恒 Prompt Cache 命中率
     middlewares.append(
         LubanContextMiddleware(
             paths=paths,
@@ -405,7 +360,6 @@ def build_luban_agent(
             max_file_chars=config.context.max_file_chars,
         )
     )
-    # 5.5 长期记忆注入与反思提醒：首轮冻结记忆快照；可选按轮次与工具阈值搭便车提醒沉淀经验
     if config.memory.enabled:
         middlewares.append(
             LubanMemoryMiddleware(
@@ -422,7 +376,6 @@ def build_luban_agent(
                 )
             )
 
-    # 5.6 会话增量归档：记录对话消息、来源、模型名称与工作区，支撑 FTS5 全文检索与遥测
     middlewares.append(
         SessionArchiveMiddleware(
             archive,
@@ -431,7 +384,6 @@ def build_luban_agent(
             workspace_dir=str(workspace_dir.resolve()),
         )
     )
-    # 5.7 有界循环与连续失败熔断护栏：超限时抛出异常交由运行时修补状态并终止失控循环
     middlewares.append(
         LoopGuardMiddleware(
             max_consecutive_failures=config.loop.max_consecutive_tool_failures,
@@ -439,15 +391,11 @@ def build_luban_agent(
             max_iterations=config.loop.max_iterations,
         )
     )
-    # 5.8 非交互高危命令拦截：在 deny_dangerous 模式下直接拒绝高危 Shell 调用
     if approval_policy.approval_mode == "deny_dangerous":
         middlewares.append(CommandDenyMiddleware(approval_policy))
-    # 5.9 模型异常降级链：主模型失败时按配置顺序自动切换至备用模型
     if fallback_models:
         middlewares.append(ModelFallbackMiddleware(fallback_models[0], *fallback_models[1:]))
 
-    # 5.10 渐进披露技能中间件：保持 name="SkillsMiddleware" 原地替换默认实现，
-    # 在单会话内固定技能索引列表以维持前缀缓存稳定
     middlewares.append(
         LubanSkillsMiddleware(
             backend=backend,
@@ -456,10 +404,6 @@ def build_luban_agent(
         )
     )
 
-    # ------------------------------------------------------------------
-    # 步骤 6：编译 LangGraph 状态图并打包领域服务返回
-    # ------------------------------------------------------------------
-    # 汇集模型、工具、基础系统提示词、中间件、子代理、权限、HITL 中断策略与持久化检查点
     graph = create_deep_agent(
         model=active_model,
         tools=tools,
@@ -474,7 +418,6 @@ def build_luban_agent(
         name="luban",
     )
 
-    # 封装编译结果与配套领域服务，便于 Runtime 统一管理及在配置变更时热重建
     return LubanAgentBundle(
         graph=graph,
         backend=backend,

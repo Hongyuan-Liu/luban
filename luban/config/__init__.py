@@ -1,4 +1,8 @@
-"""Configuration, path resolution, and logging public exports."""
+"""Luban 配置、路径解析、服务商目录与日志能力的公共导出入口。
+
+本模块汇总 `loader`、`logging`、`paths`、`providers` 和 `schema` 子模块的对外接口，
+供 CLI、运行时、Web 工作台及测试代码通过 `luban.config` 统一导入。
+"""
 
 from luban.config.loader import (
     get_config_value,

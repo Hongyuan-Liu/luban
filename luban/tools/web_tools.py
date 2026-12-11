@@ -1,4 +1,14 @@
-"""SSRF-guarded `web_fetch` LangChain tool."""
+"""带 SSRF 防护的公网网页抓取（`web_fetch`）LangChain 工具实现。
+
+本模块解决 Agent 访问外部网页时可能误触本机服务、内网地址或云厂商元数据接口（SSRF）的风险，
+同时控制单次响应的读取体积防止大文件耗尽内存或上下文。核心设计包括：
+1. `validate_public_http_url` 仅放行 `http`/`https` 协议，拒绝 `localhost`、字面量内网/回环 IP，
+   并在发起连接前通过 DNS 解析检查全部返回地址，拦截私网、回环、链路本地、CGNAT（`100.64.0.0/10`）、
+   多播、保留及未指定地址（含 IPv4 映射的 IPv6 地址）；
+2. `web_fetch` 禁用 `httpx` 自动重定向，改为最多 5 跳的手动循环，且每一跳都重新执行
+   `validate_public_http_url` 校验，防止公网地址重定向到内网目标；
+3. 使用流式分块读取并同时限制最大字节数与最大返回字符数（默认 20,000、范围 1~100,000）。
+"""
 
 from __future__ import annotations
 
@@ -20,7 +30,19 @@ _DEFAULT_TIMEOUT = 15.0
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Return True if `ip` targets loopback, private, link-local, CGNAT, or special space."""
+    """判断目标 IP 地址是否属于禁止访问的非公网地址段。
+
+    功能描述:
+        若为 IPv4 映射的 IPv6 地址，先递归检查其映射的 IPv4 地址；随后拦截私网、回环、
+        链路本地、多播、保留、未指定地址，以及位于 `_CGNAT_NETWORK`（`100.64.0.0/10`）的
+        IPv4 地址。
+
+    Args:
+        ip: 待校验的 IPv4 或 IPv6 地址对象。
+
+    Returns:
+        属于受限地址段返回 `True`，属于允许访问的公网地址返回 `False`。
+    """
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         return _is_blocked_ip(ip.ipv4_mapped)
     if (
@@ -36,9 +58,18 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 def validate_public_http_url(url: str) -> str | None:
-    """Validate that `url` uses http/https and resolves only to public IP addresses.
+    """校验 URL 是否使用 `http`/`https` 且仅解析到允许访问的公网 IP 地址。
 
-    Returns an error message when blocked, or `None` if safe to fetch.
+    功能描述:
+        依次校验协议白名单、主机名非空、`localhost` / `*.localhost` 黑名单、字面量 IP 拦截，
+        以及通过 `socket.getaddrinfo` 解析得到的全部 IP 地址，只要存在任意一个受限地址或
+        DNS 解析失败即判定拦截。
+
+    Args:
+        url: 待检查的目标 URL 字符串。
+
+    Returns:
+        校验通过可安全请求时返回 `None`；被拦截时返回描述拦截原因的英文错误说明。
     """
     parsed = urlsplit(url.strip())
     scheme = parsed.scheme.lower()
@@ -91,7 +122,17 @@ def validate_public_http_url(url: str) -> str | None:
 
 
 def create_web_fetch_tool() -> BaseTool:
-    """Create the SSRF-guarded `web_fetch` tool."""
+    """创建带 SSRF 防护与体积限制的 `web_fetch` 工具实例。
+
+    功能描述:
+        封装基于 `httpx.stream` 的手动重定向抓取流程：先将 `max_chars` 限制在
+        `_MIN_MAX_CHARS` 至 `_MAX_ALLOWED_CHARS` 之间并计算字节上限，随后最多跟随
+        `_MAX_REDIRECTS` 次重定向，每跳均先通过 `validate_public_http_url` 校验再发请求，
+        最终返回包含状态码、内容类型、截断标记与正文片段的结构化 JSON 字符串。
+
+    Returns:
+        可直接注册给 LangChain / DeepAgents 使用的 `BaseTool` 实例（工具名 `web_fetch`）。
+    """
 
     @tool("web_fetch")
     def web_fetch_tool(url: str, max_chars: int = _DEFAULT_MAX_CHARS) -> str:

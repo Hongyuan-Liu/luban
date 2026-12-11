@@ -1,4 +1,17 @@
-"""Top-level `luban` Click CLI group and `chat` / `run` / `web` commands."""
+"""顶层 `luban` 命令行入口与 `chat` / `run` / `web` 核心命令定义。
+
+本模块组装 Click 根命令组 `cli`，将直接运行 `luban` 默认路由至交互式对话命令 `chat`，
+并挂载单次非交互执行（`run`）、本地 Web 工作台（`web`）以及 `config`、`tools`、
+`skills`、`sessions` 等子命令组。
+
+核心设计：
+- 启动交互式会话前，`_resolve_startup_thread_id` 统一解析 `--thread-id`、`-c/--continue`
+  和 `-r/--resume` 标志，支持按完整 ID 或前缀匹配最近可恢复会话；
+- `run` 模式通过 `_run_oneshot` 在单次调用内管理 SQLite 检查点、MCP 工具连接与
+  `AgentSessionRuntime` 生命周期，将正文增量输出到标准输出，将工具与状态日志输出到标准错误，
+  方便在脚本和管道中直接使用；
+- `main` 作为控制台脚本（`luban`）和 `python -m luban` 的统一入口。
+"""
 
 from __future__ import annotations
 
@@ -48,7 +61,24 @@ def _resolve_startup_thread_id(
     resume_target: str | None,
     continue_last: bool,
 ) -> str | None:
-    """Resolve CLI `-c/--continue` or `-r/--resume` flags into a concrete `thread_id`."""
+    """将启动参数中的会话选项解析为具体的 `thread_id`。
+
+    优先级为显式 `thread_id` > `-c/--continue`（取最近一条可恢复会话）> `-r/--resume`
+    （按 `thread_id` 或 `session_id` 的精确值及前缀在最近 50 条可恢复会话中匹配，
+    未命中时原样透传输入值）。
+
+    Args:
+        paths: 包含 `archive_db` 属性的 `LubanPaths` 实例。
+        thread_id: 通过 `--thread-id/-t` 显式指定的线程 ID。
+        resume_target: 通过 `--resume/-r` 传入的线程/会话 ID 或前缀。
+        continue_last: 是否启用 `-c/--continue` 恢复最近一次会话。
+
+    Returns:
+        解析得到的 `thread_id`；未指定任何恢复参数时返回 `None`（由下游创建新线程）。
+
+    Raises:
+        click.ClickException: 指定了 `continue_last=True` 但历史归档为空时抛出。
+    """
     if thread_id:
         return thread_id
     if not continue_last and not resume_target:
@@ -96,7 +126,7 @@ def cli(
     continue_last: bool,
     resume: str | None,
 ) -> None:
-    """Luban (`luban`) interactive CLI and management interface."""
+    """Luban 交互式命令行与管理入口（不带子命令时默认启动 chat）。"""
     ctx.obj = CliContext(paths=resolve_paths())
     if ctx.invoked_subcommand is None:
         ctx.invoke(chat, continue_last=continue_last, resume=resume)
@@ -137,7 +167,7 @@ def chat(
     resume: str | None,
     yolo: bool,
 ) -> None:
-    """Start an interactive Luban REPL session."""
+    """启动 Luban 交互式终端对话（REPL）。"""
     paths = get_cli_context(ctx).paths
     resolved_thread = _resolve_startup_thread_id(
         paths,
@@ -169,6 +199,20 @@ async def _run_oneshot(
     thread_id: str | None,
     yolo: bool,
 ) -> None:
+    """以非交互方式执行单轮提示词并将结果流式输出到终端。
+
+    负责加载 `.env` 密钥、应用临时模型覆盖、打开检查点数据库与 MCP 工具连接，并构建
+    `AgentSessionRuntime` 执行单次 `run_turn`。回复正文增量写入 stdout，工具启停、
+    状态提示与错误信息写入 stderr。
+
+    Args:
+        ctx: 当前 Click 命令上下文。
+        prompt: 本次要提交给 Agent 的用户输入文本。
+        workspace: 文件与 Shell 工具生效的工作区目录。
+        model: 可选的临时模型覆盖规格。
+        thread_id: 可选的目标线程 ID；为 `None` 时自动生成新线程 ID。
+        yolo: 为 `True` 时将高危命令审批策略临时覆盖为 `auto_allow`。
+    """
     paths = get_cli_context(ctx).paths
     apply_env_secrets(paths)
     config = with_model_override(load_config(paths), model)
@@ -180,6 +224,7 @@ async def _run_oneshot(
     streamed = False
 
     def _on_event(event: RuntimeEvent) -> None:
+        """处理运行时流式事件，将正文增量输出到 stdout、辅助日志输出到 stderr。"""
         nonlocal streamed
         if isinstance(event, TextDelta):
             click.echo(event.text, nl=False)
@@ -249,7 +294,7 @@ def run_command(
     thread_id: str | None,
     yolo: bool,
 ) -> None:
-    """Execute a single non-interactive prompt and print the response."""
+    """执行单次非交互提示词并输出回复结果。"""
     asyncio.run(
         _run_oneshot(
             ctx,
@@ -274,7 +319,7 @@ def run_command(
 )
 @click.pass_context
 def web_command(ctx: click.Context, host: str, port: int, workspace: Path | None) -> None:
-    """Start the lightweight Web Workbench (`luban web`)."""
+    """启动本地轻量级 Web 工作台（luban web）。"""
     paths = get_cli_context(ctx).paths
     apply_env_secrets(paths)
     config = load_config(paths)
@@ -297,7 +342,7 @@ cli.add_command(sessions_group)
 
 
 def main() -> None:
-    """Console script entry point for `luban` and `python -m luban`."""
+    """控制台脚本 `luban` 与 `python -m luban` 的主入口函数。"""
     cli(prog_name="luban")
 
 

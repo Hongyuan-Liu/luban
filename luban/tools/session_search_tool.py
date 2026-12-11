@@ -1,4 +1,11 @@
-"""Three-mode archived session search LangChain tool (`browse`, `discover`, `scroll`)."""
+"""三模式历史会话检索（`browse`、`discover`、`scroll`）LangChain 工具实现。
+
+本模块将 `SessionArchive` 的历史会话查询能力封装为 `session_search` 工具，帮助 Agent 在
+需要回忆过往对话或排查历史决策时按需检索归档记录。工具根据传入参数自动切换三种模式：
+传入 `query` 时执行全文检索（`discover`）并默认排除当前 `thread_id`；传入 `session_id`
+与 `around_message_id` 时按消息锚点读取上下文窗口（`scroll`）；两者均未传入时列出近期
+会话摘要（`browse`）。所有分支统一返回包含 `success` 和 `mode` 字段的 JSON 字符串。
+"""
 
 from __future__ import annotations
 
@@ -16,7 +23,21 @@ def create_session_search_tool(
     archive: SessionArchive,
     current_thread_id: str | None = None,
 ) -> BaseTool:
-    """Create the `session_search` tool bound to a `SessionArchive`."""
+    """创建绑定到指定 `SessionArchive` 的 `session_search` 工具实例。
+
+    功能描述:
+        构造支持 `discover`、`scroll`、`browse` 三种模式的检索工具闭包；在 `discover`
+        模式下优先通过 `resolve_tool_thread_id` 从当前 `RunnableConfig` 或 LangGraph 上下文
+        动态解析活跃 `thread_id`，解析不到时再回退到静态参数 `current_thread_id`，用于按需
+        过滤当前对话自身的消息。
+
+    Args:
+        archive: 提供历史会话浏览、全文检索与消息窗口读取能力的 `SessionArchive` 实例。
+        current_thread_id: 可选的静态当前 `thread_id`，在运行时未提供动态配置时作为回退值。
+
+    Returns:
+        可直接注册给 LangChain / DeepAgents 使用的 `BaseTool` 实例（工具名 `session_search`）。
+    """
 
     @tool("session_search")
     def session_search_tool(

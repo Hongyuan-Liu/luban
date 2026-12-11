@@ -1,4 +1,16 @@
-"""Interactive REPL with streaming output, slash commands, and HITL approval prompts."""
+"""交互式终端对话循环（REPL）实现模块。
+
+本模块提供 `run_repl`，负责把 `AgentSessionRuntime` 接到终端输入输出上，支持两种运行模式：
+- 富交互 TUI 模式（真实 TTY 且使用默认输入输出）：结合 `TerminalUI` 与 `prompt_toolkit` 的
+  `patch_stdout`，由前台输入循环与后台 `_turn_worker` 协同运行，允许在当前轮次执行期间
+  继续排队输入下一条消息、按快捷键切换安全策略、使用内联选择器切换会话/模型，以及通过
+  Ctrl+C/Esc 取消当前轮次；
+- 纯文本回退模式（非 TTY 或测试注入自定义 `input_fn`/`output_fn`）：以同步提示逐轮执行，
+  直接通过回调读写文本与高危命令审批交互，便于自动化测试和管道场景复用。
+
+同时在单轮执行前统一处理 `!command` 本地 Shell 执行、`/` 斜杠命令分发、`@file/@dir`
+工作区引用展开，以及高危命令人工审批（HITL）提示。
+"""
 
 from __future__ import annotations
 
@@ -46,10 +58,19 @@ _EXIT_COMMANDS = frozenset({"/exit", "/quit"})
 
 
 def _default_output(text: str) -> None:
+    """使用 `click.echo` 输出一行纯文本，作为纯文本模式的默认输出回调。"""
     click.echo(text)
 
 
 def _summarize_args(args: dict[str, Any]) -> str:
+    """将工具调用参数字典格式化为不超过 120 字符的单行摘要，用于纯文本日志输出。
+
+    Args:
+        args: 工具调用传入的关键字参数字典。
+
+    Returns:
+        逗号分隔的 `key=repr(value)` 摘要字符串；参数为空时返回空字符串。
+    """
     if not args:
         return ""
     parts = [f"{k}={v!r}" for k, v in args.items()]
@@ -62,6 +83,20 @@ def _prompt_approval(
     input_fn: Callable[[str], str],
     emit_line: Callable[[str], None],
 ) -> ApprovalDecision:
+    """在纯文本 REPL 模式下向用户发起高危命令审批交互。
+
+    打印待审批命令、补充说明及操作选项（`y` 本次允许、`s` 本会话允许、`a` 永久允许、
+    `n` 拒绝、`e` 编辑命令），读取用户输入并转换为对应的 `ApprovalDecision`。
+    若读取过程发生 `EOFError` 或 `KeyboardInterrupt`，默认拒绝执行。
+
+    Args:
+        req: 运行时发出的高危命令审批请求。
+        input_fn: 读取单行用户输入的回调函数。
+        emit_line: 输出提示行的回调函数。
+
+    Returns:
+        包含审批决策（以及编辑后的命令或拒绝原因）的 `ApprovalDecision`。
+    """
     emit_line(f"\nApproval required: {req.command}")
     if req.description and req.description.strip() != req.command:
         emit_line(req.description)
@@ -101,7 +136,27 @@ async def run_repl(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], Any] | None = None,
 ) -> str:
-    """Run the interactive Luban terminal REPL and return the final active `thread_id`."""
+    """运行 Luban 交互式终端 REPL 并在退出后返回最后活跃的 `thread_id`。
+
+    功能描述：
+        初始化数据目录、SQLite 检查点存储、MCP 工具连接和 `AgentSessionRuntime`。
+        在真实终端下自动启用 `TerminalUI` 并发队列模型（前台读取用户输入与选择器命令，
+        后台协程按顺序消费排队输入）；在非 TTY 或注入自定义 I/O 回调时自动降级为
+        逐轮阻塞的纯文本循环。循环退出时负责取消活跃任务并关闭运行时资源。
+
+    Args:
+        config: 已加载的 `LubanConfig` 配置对象。
+        paths: 当前实例的数据目录与文件路径配置。
+        workspace_dir: 文件与 Shell 工具的工作区根目录。
+        model_override: 可选的自定义聊天模型实例，常用于单元测试注入假模型。
+        thread_id: 可选的初始线程 ID；为 `None` 时自动生成 `thread-<12位十六进制>`。
+        approval_mode_override: 可选的审批模式临时覆盖（`prompt`/`auto_allow`/`deny_dangerous`）。
+        input_fn: 纯文本模式下读取用户输入的回调，默认使用内置 `input`。
+        output_fn: 纯文本模式下输出文本行的回调；为 `None` 且处于真实 TTY 时启用富交互 TUI。
+
+    Returns:
+        REPL 退出前最后一次处于活跃状态的 `thread_id`（可能经 `/new`、`/resume` 切换）。
+    """
     direct_tty = output_fn is None
     use_rich_tui = (
         input_fn is input and output_fn is None and sys.stdin.isatty() and sys.stdout.isatty()
@@ -137,6 +192,7 @@ async def run_repl(
             cancel_requested_for_turn = False
 
             def _cancel_active_turn() -> bool:
+                """取消当前正在执行的对话轮次；若同一轮次二次触发则直接强制退出进程。"""
                 nonlocal cancel_requested_for_turn
                 if active_turn_task is None or active_turn_task.done():
                     return False
@@ -156,6 +212,7 @@ async def run_repl(
                 cached_skills = runtime.discover_skills()
 
                 def _status_snapshot() -> dict[str, Any]:
+                    """采集当前模型、审批模式、线程 ID、技能数量及累计 Token 统计供状态栏渲染。"""
                     totals = runtime.session_archive.get_usage_totals()
                     return {
                         "model": runtime.current_model_name(),
@@ -173,6 +230,7 @@ async def run_repl(
                 )
 
                 def _cycle_mode() -> str:
+                    """按 `prompt -> deny_dangerous -> auto_allow` 顺序循环切换安全策略并保存配置。"""
                     cur = runtime.bundle.approval_policy.approval_mode
                     idx = _mode_cycle.index(cur) if cur in _mode_cycle else 0
                     nxt = _mode_cycle[(idx + 1) % len(_mode_cycle)]
@@ -216,7 +274,14 @@ async def run_repl(
                 )
 
             async def _handle_picker_command(stripped: str) -> bool:
-                """Handle interactive TUI picker commands on the foreground stdin."""
+                """在前台终端上处理 `/resume`、`/mode`、`/model` 等交互式内联选择器命令。
+
+                Args:
+                    stripped: 已去除首尾空白的原始用户输入。
+
+                Returns:
+                    若命中并处理了选择器命令则返回 `True`，否则返回 `False`。
+                """
                 nonlocal current_thread_id, cached_skills
                 if tui is None:
                     return False
@@ -316,11 +381,21 @@ async def run_repl(
                 return False
 
             async def _execute_input(stripped: str) -> None:
-                """Execute a single shell escape, slash command, or agent turn."""
+                """执行单条用户输入，依次分发本地 Shell 命令、斜杠命令与正常 Agent 对话轮次。
+
+                处理流程：
+                1. `!command`：在 `workspace_dir` 下执行本地 Shell，缓存最近 3 条结果附带给下一轮对话；
+                2. `/command`：交由 `runtime.handle_slash_command` 处理，支持切线程、清屏、固定技能
+                   或改写待发送提示词，发生异常时仅展示错误而不中断 REPL；
+                3. 普通提示词：展开 `@file/@dir` 工作区引用并拼接待发送的本地 Shell 输出与固定技能，
+                   随后启动 `runtime.run_turn` 任务，同时挂载 SIGINT 取消处理与错误兜底逻辑。
+
+                Args:
+                    stripped: 已去除首尾空白的单条用户输入。
+                """
                 nonlocal current_thread_id, cached_skills
                 nonlocal active_turn_task, cancel_requested_for_turn
 
-                # `!command` — execute local shell command and attach output to next turn context
                 if stripped.startswith("!"):
                     shell_cmd = stripped[1:].strip()
                     if not shell_cmd:
@@ -355,7 +430,7 @@ async def run_repl(
                 if is_slash_input:
                     try:
                         cmd_res = await runtime.handle_slash_command(current_thread_id, stripped)
-                    except Exception as exc:  # noqa: BLE001 - keep REPL alive on command failure
+                    except Exception as exc:  # noqa: BLE001
                         if tui is not None:
                             tui.on_error(str(exc))
                         else:
@@ -407,7 +482,6 @@ async def run_repl(
                         return
                     prompt_to_run = cmd_res.forwarded_prompt
 
-                # Expand `@file/@dir` references for normal user prompts
                 if not is_slash_input and prompt_to_run:
                     prompt_to_run, ref_labels = expand_at_references(prompt_to_run, workspace_dir)
                     if ref_labels:
@@ -417,7 +491,6 @@ async def run_repl(
                         else:
                             emit_line(f"[ref] {', '.join(ref_labels)}")
 
-                # Attach any pending `!command` local shell outputs to this turn
                 if pending_shell_contexts and prompt_to_run:
                     shell_prefix = "\n\n".join(pending_shell_contexts)
                     pending_shell_contexts.clear()
@@ -430,12 +503,14 @@ async def run_repl(
                 streamed_any = False
 
                 def _flush_newline() -> None:
+                    """在直接输出到 TTY 且已有流式片段输出时补齐换行，避免后续日志粘连在行尾。"""
                     nonlocal streamed_any
                     if direct_tty and streamed_any:
                         click.echo("")
                         streamed_any = False
 
                 def _on_event(event: RuntimeEvent) -> None:
+                    """将运行时事件路由至 `TerminalUI` 渲染方法或纯文本输出回调。"""
                     nonlocal streamed_any
                     if tui is not None:
                         if isinstance(event, TextDelta):
@@ -486,6 +561,7 @@ async def run_repl(
                         emit_line(f"[error] {event.error}")
 
                 async def _approval_handler(req: ApprovalRequired) -> ApprovalDecision:
+                    """将高危命令审批请求交由 TUI 审批卡片或纯文本审批函数处理。"""
                     if tui is not None:
                         return await tui.prompt_approval(req)
                     _flush_newline()
@@ -507,6 +583,7 @@ async def run_repl(
                 active_turn_task = turn_task
 
                 def _on_sigint() -> None:
+                    """响应纯文本模式下的 SIGINT 信号：首次取消当前轮次，再次触发直接强制退出。"""
                     if tui is not None:
                         _cancel_active_turn()
                         return
@@ -547,7 +624,7 @@ async def run_repl(
                     else:
                         _flush_newline()
                         emit_line("Turn cancelled.")
-                except Exception as exc:  # noqa: BLE001 - keep interactive REPL alive on turn error
+                except Exception as exc:  # noqa: BLE001
                     if tui is not None:
                         tui.on_error(str(exc))
                     else:
@@ -592,6 +669,7 @@ async def run_repl(
                 shutdown_requested = False
 
                 async def _turn_worker() -> None:
+                    """TUI 模式下的后台消费协程，按先进先出顺序依次执行 `queued_inputs` 中的输入。"""
                     nonlocal worker_busy
                     while not shutdown_requested:
                         if not queued_inputs:

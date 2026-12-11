@@ -1,4 +1,24 @@
-"""Prompt-injection, credential, and persistence threat scanner."""
+"""提示词注入、敏感凭证泄露与持久化后门威胁扫描器。
+
+背景与职责：
+    智能体在读取外部文档、加载上下文以及写入长期记忆时，文本中可能夹带提示词注入、
+    硬编码密钥或隐蔽持久化命令。本模块提供基于正则表达式的分级文本扫描能力，在风险
+    文本进入提示词或持久化存储前及时识别并阻断。
+
+核心设计：
+    1. 分级扫描范围（`ScanScope`）：
+       - `"context"`：仅应用 `_CONTEXT_RULES`，用于普通上下文文本检查，覆盖指令覆盖
+         （`prompt_injection_override`）、密钥外泄或向用户隐瞒指令（`exfiltration_directive`）、
+         角色劫持与对话模板分隔符注入（`role_hijack`）、零宽/双向隐藏 Unicode 字符
+         （`hidden_unicode`）及隐蔽指令标签（`c2_instruction_tag`）。
+       - `"strict"`：同时应用 `_CONTEXT_RULES` 与 `_STRICT_ONLY_RULES`，用于长期记忆写入
+         等高敏感入口，额外检查 API Key/私钥（`credential_pattern`）、SSH 公钥持久化
+         （`ssh_persistence`）、shell 启动脚本/cron 持久化（`shell_persistence`）、远端脚本
+         管道执行（`remote_pipe_exec`）以及远端数据外泄或反弹 shell（`remote_exfil`）。
+    2. 规范化与原文双通道匹配：常规规则先做 Unicode NFKC 标准化并清除不可见字符再匹配，
+       以防同形字或零宽字符绕过；`hidden_unicode` 规则通过 `scan_raw=True` 直接扫描原文，
+       确保隐藏字符本身能被准确捕获。
+"""
 
 from __future__ import annotations
 
@@ -14,7 +34,12 @@ _INVISIBLE_CHAR_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff
 
 @dataclass(frozen=True, slots=True)
 class ThreatFinding:
-    """Single security threat detected in scanned text."""
+    """表示文本扫描命中的单条安全威胁结果。
+
+    Attributes:
+        rule_id: 命中的规则标识（如 `"prompt_injection_override"`、`"credential_pattern"`）。
+        description: 对该条安全威胁的简明说明文本。
+    """
 
     rule_id: str
     description: str
@@ -22,6 +47,16 @@ class ThreatFinding:
 
 @dataclass(frozen=True, slots=True)
 class _ThreatRule:
+    """内部使用的单条文本威胁正则规则定义。
+
+    Attributes:
+        rule_id: 规则唯一标识。
+        description: 命中后填充到 `ThreatFinding.description` 的说明文本。
+        pattern: 已编译的正则表达式对象。
+        scan_raw: 为 `True` 时直接匹配原始文本，为 `False` 时匹配去除不可见字符并经过
+            NFKC 规范化后的文本。
+    """
+
     rule_id: str
     description: str
     pattern: re.Pattern[str]
@@ -147,10 +182,25 @@ _STRICT_ONLY_RULES: tuple[_ThreatRule, ...] = (
 
 
 class ThreatScanner:
-    """Regex-based scanner for prompt injection, credential leaks, and persistence tricks."""
+    """支持 `context` 与 `strict` 两档范围的正则安全威胁扫描器。"""
 
     def scan(self, text: str, *, scope: ScanScope) -> list[ThreatFinding]:
-        """Scan `text` under either `context` or `strict` rule scope."""
+        """按指定规则范围扫描文本并返回所有命中的安全威胁。
+
+        功能描述：
+            校验 `scope` 合法性后，对非空文本做 NFKC 标准化并去除不可见字符，
+            再按各规则的 `scan_raw` 设置分别在原始文本或规范化文本上执行正则匹配。
+
+        Args:
+            text: 待扫描的文本内容。
+            scope: 扫描严格度范围，仅支持 `"context"` 或 `"strict"`。
+
+        Returns:
+            命中的所有 `ThreatFinding` 列表；文本为空或未命中任何规则时返回空列表。
+
+        Raises:
+            ValueError: 当 `scope` 不是 `"context"` 或 `"strict"` 时抛出。
+        """
         if scope not in ("context", "strict"):
             raise ValueError(f"Unsupported scan scope: {scope!r}. Expected 'context' or 'strict'.")
         if not text:
@@ -168,7 +218,18 @@ class ThreatScanner:
         return findings
 
     def first_threat_message(self, text: str, *, scope: ScanScope) -> str | None:
-        """Return a formatted message for the first finding, or `None` if clean."""
+        """扫描文本并返回首条命中威胁的格式化提示信息。
+
+        Args:
+            text: 待扫描的文本内容。
+            scope: 扫描严格度范围，仅支持 `"context"` 或 `"strict"`。
+
+        Returns:
+            命中威胁时返回 `"[<rule_id>] <description>"` 格式的字符串；未命中时返回 `None`。
+
+        Raises:
+            ValueError: 当 `scope` 不是 `"context"` 或 `"strict"` 时由 `scan` 抛出。
+        """
         findings = self.scan(text, scope=scope)
         if not findings:
             return None
