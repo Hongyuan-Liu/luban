@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk
+from langchain_core.tools import tool
 
-from luban.config import HermesConfig, SecurityConfig, load_config, resolve_paths
+from luban.config import LoopConfig, LubanConfig, SecurityConfig, load_config, resolve_paths
 from luban.runtime import (
     AgentSessionRuntime,
     ApprovalDecision,
@@ -82,7 +83,7 @@ def test_runtime_slash_commands_undo_retry_and_empty_undo(tmp_path: Path) -> Non
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -150,7 +151,7 @@ def test_runtime_manual_compress_updates_summarization_event_and_splits_archive(
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -263,7 +264,7 @@ def test_runtime_hitl_approval_handler_session_allowlist_resume(tmp_path: Path) 
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -321,7 +322,7 @@ def test_runtime_skill_slash_command_pins_and_runs(tmp_path: Path) -> None:
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -400,7 +401,7 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
         try:
             async with open_checkpointer(paths.checkpoints_db) as checkpointer:
                 runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -438,10 +439,10 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
                 switched_turn = await runtime.run_turn(new_res.new_thread_id, "ping switched")
                 assert switched_turn.final_text == "Switched model reply."
 
-                # Pre-flight ruling: read_only_backend=True forwarded to build_hermes_agent
+                # Pre-flight ruling: read_only_backend=True forwarded to build_luban_agent
                 ro_llm = ScriptedFakeChatModel(responses=[AIMessage(content="Read-only ok.")])
                 ro_runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -464,7 +465,7 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
 
                 slow_llm = _SlowModel()
                 cancel_runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -487,7 +488,7 @@ def test_runtime_streaming_commands_model_read_only_and_cancel(
                         raise RuntimeError("boom")
 
                 err_runtime = AgentSessionRuntime(
-                    HermesConfig(),
+                    LubanConfig(),
                     paths,
                     ws,
                     checkpointer,
@@ -573,7 +574,7 @@ def test_runtime_hitl_batched_mixed_approve_session_and_reject(tmp_path: Path) -
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -657,7 +658,7 @@ def test_runtime_undo_recovers_from_hitl_interrupt_and_clears_next_tasks(
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -729,7 +730,7 @@ def test_runtime_undo_skips_arbitrary_lc_source_and_compress_guards_interrupt_an
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+                LubanConfig(security=SecurityConfig(approval_mode="prompt")),
                 paths,
                 ws,
                 checkpointer,
@@ -799,7 +800,7 @@ def test_runtime_slash_resume_lists_and_switches_thread(tmp_path: Path) -> None:
     async def _run() -> None:
         async with open_checkpointer(paths.checkpoints_db) as checkpointer:
             runtime = AgentSessionRuntime(
-                HermesConfig(),
+                LubanConfig(),
                 paths,
                 ws,
                 checkpointer,
@@ -851,5 +852,414 @@ def test_runtime_slash_resume_lists_and_switches_thread(tmp_path: Path) -> None:
                 )
             finally:
                 runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_circuit_breaker_repairs_state_and_records_run(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    @tool
+    def flaky_tool(arg: str) -> str:
+        """Always fail with an error prefix to trigger the circuit breaker."""
+        return f"Error: synthetic failure for {arg}"
+
+    llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "fc1", "name": "flaky_tool", "args": {"arg": "try1"}}],
+                usage_metadata={"input_tokens": 10, "output_tokens": 4, "total_tokens": 14},
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "fc2", "name": "flaky_tool", "args": {"arg": "try2"}}],
+                usage_metadata={"input_tokens": 15, "output_tokens": 6, "total_tokens": 21},
+            ),
+            AIMessage(
+                content="Recovered cleanly on next turn.",
+                usage_metadata={"input_tokens": 30, "output_tokens": 9, "total_tokens": 39},
+            ),
+        ]
+    )
+
+    events: list[RuntimeEvent] = []
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                LubanConfig(loop=LoopConfig(max_consecutive_tool_failures=2)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=llm,
+                extra_tools=[flaky_tool],
+            )
+            try:
+                res1 = await runtime.run_turn("t-cb", "run flaky", on_event=events.append)
+                assert res1.stop_reason == "circuit_breaker"
+                assert res1.run_id
+                assert res1.tool_calls == 2
+                assert "flaky_tool" in res1.final_text
+                assert any(isinstance(e, StatusNotice) for e in events)
+                assert any(
+                    isinstance(e, TurnCompleted) and e.stop_reason == "circuit_breaker"
+                    for e in events
+                )
+
+                runs_after_1 = runtime.session_archive.list_runs(thread_id="t-cb")
+                assert len(runs_after_1) == 1
+                assert runs_after_1[0].stop_reason == "circuit_breaker"
+                assert runs_after_1[0].run_id == res1.run_id
+                assert runs_after_1[0].tool_calls == 2
+                assert runs_after_1[0].input_tokens == 25
+                assert runs_after_1[0].output_tokens == 10
+
+                # Checkpointer state must have no dangling tool_calls and no pending next tasks.
+                st = await runtime.bundle.graph.aget_state({"configurable": {"thread_id": "t-cb"}})
+                assert st.next == ()
+                msgs = list(st.values.get("messages") or [])
+                responded_ids = {
+                    m.tool_call_id for m in msgs if isinstance(m, ToolMessage) and m.tool_call_id
+                }
+                for m in msgs:
+                    if isinstance(m, AIMessage) and m.tool_calls:
+                        for tc in m.tool_calls:
+                            assert tc["id"] in responded_ids
+                assert isinstance(msgs[-1], AIMessage)
+                assert "flaky_tool" in str(msgs[-1].content)
+
+                # Escalation message must also be archived to SessionArchive.
+                transcript = runtime.session_archive.get_thread_transcript("t-cb")
+                assert transcript is not None
+                _, archived_msgs = transcript
+                assert any(
+                    m.role == "assistant" and "flaky_tool" in m.content for m in archived_msgs
+                )
+
+                # Subsequent turn on the same thread must succeed cleanly.
+                res2 = await runtime.run_turn("t-cb", "continue after breaker")
+                assert res2.stop_reason == "completed"
+                assert res2.final_text == "Recovered cleanly on next turn."
+                runs_after_2 = runtime.session_archive.list_runs(thread_id="t-cb")
+                assert len(runs_after_2) == 2
+                assert runs_after_2[0].stop_reason == "completed"
+                assert runs_after_2[0].input_tokens == 30
+                assert runs_after_2[0].output_tokens == 9
+            finally:
+                runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_max_iterations_and_timeout_stop_reasons(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    @tool
+    def ping_tool(n: int) -> str:
+        """Return a simple pong response."""
+        return f"pong-{n}"
+
+    # 1. GraphRecursionError -> stop_reason == "max_iterations"
+    looping_llm = ScriptedFakeChatModel(
+        responses=[
+            *(
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": f"p{i}", "name": "ping_tool", "args": {"n": i}}],
+                )
+                for i in range(1, 20)
+            ),
+            AIMessage(content="Resumed after recursion limit."),
+        ]
+    )
+
+    # 2. TimeoutError -> stop_reason == "timeout"
+    slow_call_count = 0
+
+    class _SlowOnceModel(ScriptedFakeChatModel):
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            nonlocal slow_call_count
+            slow_call_count += 1
+            if slow_call_count == 1:
+                await asyncio.sleep(1.5)
+            return await super()._agenerate(*args, **kwargs)
+
+    slow_llm = _SlowOnceModel(
+        responses=[
+            AIMessage(content="Resumed after timeout."),
+        ]
+    )
+
+    # 3. HITL approval wait time must NOT count against max_turn_seconds.
+    hitl_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "h1", "name": "execute", "args": {"command": "rm -rf nope-hitl"}}
+                ],
+            ),
+            AIMessage(content="Completed after slow human approval."),
+        ]
+    )
+
+    async def _slow_approval_handler(req: ApprovalRequired) -> ApprovalDecision:
+        del req
+        await asyncio.sleep(1.2)
+        return ApprovalDecision(decision="reject", reason="no")
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            # --- max_iterations ---
+            iter_events: list[RuntimeEvent] = []
+            iter_runtime = AgentSessionRuntime(
+                LubanConfig(loop=LoopConfig(max_iterations=6, max_consecutive_tool_failures=10)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=looping_llm,
+                extra_tools=[ping_tool],
+            )
+            try:
+                iter_res = await iter_runtime.run_turn(
+                    "t-iter", "loop forever", on_event=iter_events.append
+                )
+                assert iter_res.stop_reason == "max_iterations"
+                assert any(isinstance(e, StatusNotice) for e in iter_events)
+                iter_runs = iter_runtime.session_archive.list_runs(thread_id="t-iter")
+                assert len(iter_runs) == 1
+                assert iter_runs[0].stop_reason == "max_iterations"
+
+                # Thread stays resumable after max_iterations repair.
+                looping_llm.responses = [AIMessage(content="Resumed after recursion limit.")]
+                looping_llm._cursor[0] = 0
+                iter_follow = await iter_runtime.run_turn("t-iter", "are you ok?")
+                assert iter_follow.stop_reason == "completed"
+                assert iter_follow.final_text == "Resumed after recursion limit."
+            finally:
+                iter_runtime.close()
+
+            # --- timeout ---
+            timeout_events: list[RuntimeEvent] = []
+            timeout_runtime = AgentSessionRuntime(
+                LubanConfig(loop=LoopConfig(max_turn_seconds=1)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=slow_llm,
+            )
+            try:
+                to_res = await timeout_runtime.run_turn(
+                    "t-timeout", "take too long", on_event=timeout_events.append
+                )
+                assert to_res.stop_reason == "timeout"
+                assert any(isinstance(e, StatusNotice) for e in timeout_events)
+                to_runs = timeout_runtime.session_archive.list_runs(thread_id="t-timeout")
+                assert len(to_runs) == 1
+                assert to_runs[0].stop_reason == "timeout"
+
+                # Thread stays resumable after timeout repair.
+                to_follow = await timeout_runtime.run_turn("t-timeout", "try again")
+                assert to_follow.stop_reason == "completed"
+                assert to_follow.final_text == "Resumed after timeout."
+            finally:
+                timeout_runtime.close()
+
+            # --- HITL wait does not eat max_turn_seconds ---
+            hitl_runtime = AgentSessionRuntime(
+                LubanConfig(
+                    security=SecurityConfig(approval_mode="prompt"),
+                    loop=LoopConfig(max_turn_seconds=1),
+                ),
+                paths,
+                ws,
+                checkpointer,
+                model_override=hitl_llm,
+            )
+            try:
+                hitl_res = await hitl_runtime.run_turn(
+                    "t-hitl-budget",
+                    "run danger",
+                    approval_handler=_slow_approval_handler,
+                )
+                assert hitl_res.stop_reason == "completed"
+                assert hitl_res.final_text == "Completed after slow human approval."
+            finally:
+                hitl_runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_exact_max_iterations_step1_archive_and_inner_timeout(tmp_path: Path) -> None:
+    paths, ws = _make_env(tmp_path)
+
+    @tool
+    def ping_once(n: int) -> str:
+        """Return a simple pong response."""
+        return f"pong-{n}"
+
+    # 1. max_iterations=1 allows 1 model call cleanly, and stops before model call 2.
+    one_shot_llm = ScriptedFakeChatModel(
+        responses=[
+            AIMessage(content="Single model call completed."),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "p1", "name": "ping_once", "args": {"n": 1}}],
+            ),
+            AIMessage(content="Should not run on iteration 2."),
+        ]
+    )
+
+    # 2. Step-1 timeout must archive BOTH user prompt and assistant escalation in order.
+    class _Step1SlowModel(ScriptedFakeChatModel):
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            await asyncio.sleep(1.5)
+            return await super()._agenerate(*args, **kwargs)
+
+    slow_llm = _Step1SlowModel(responses=[AIMessage(content="never reached")])
+
+    # 3. Inner non-budget TimeoutError must NOT be misclassified as turn-budget timeout.
+    class _InnerTimeoutModel(ScriptedFakeChatModel):
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            raise TimeoutError("upstream provider socket timeout")
+
+    inner_to_llm = _InnerTimeoutModel(responses=[AIMessage(content="never reached")])
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            # --- max_iterations=1 ---
+            rt1 = AgentSessionRuntime(
+                LubanConfig(loop=LoopConfig(max_iterations=1)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=one_shot_llm,
+                extra_tools=[ping_once],
+            )
+            try:
+                ok_res = await rt1.run_turn("t-iter-1-ok", "just answer directly")
+                assert ok_res.stop_reason == "completed"
+                assert ok_res.final_text == "Single model call completed."
+
+                stop_res = await rt1.run_turn("t-iter-1-stop", "call tool then continue")
+                assert stop_res.stop_reason == "max_iterations"
+                assert stop_res.tool_calls == 1
+            finally:
+                rt1.close()
+
+            # --- step-1 timeout archive ordering ---
+            rt2 = AgentSessionRuntime(
+                LubanConfig(loop=LoopConfig(max_turn_seconds=1)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=slow_llm,
+            )
+            try:
+                to_res = await rt2.run_turn("t-step1-to", "my first step-1 prompt")
+                assert to_res.stop_reason == "timeout"
+                transcript = rt2.session_archive.get_thread_transcript("t-step1-to")
+                assert transcript is not None
+                _, archived_msgs = transcript
+                assert len(archived_msgs) == 2
+                assert archived_msgs[0].role == "user"
+                assert archived_msgs[0].content == "my first step-1 prompt"
+                assert archived_msgs[1].role == "assistant"
+                assert "time budget" in archived_msgs[1].content
+            finally:
+                rt2.close()
+
+            # --- non-budget inner TimeoutError ---
+            rt3 = AgentSessionRuntime(
+                LubanConfig(loop=LoopConfig(max_turn_seconds=30)),
+                paths,
+                ws,
+                checkpointer,
+                model_override=inner_to_llm,
+            )
+            try:
+                events: list[RuntimeEvent] = []
+                with pytest.raises(TimeoutError, match="upstream provider socket timeout"):
+                    await rt3.run_turn("t-inner-to", "call upstream", on_event=events.append)
+                assert any(
+                    isinstance(e, TurnError) and "upstream provider socket timeout" in e.error
+                    for e in events
+                )
+                runs = rt3.session_archive.list_runs(thread_id="t-inner-to")
+                assert len(runs) == 1
+                assert runs[0].stop_reason == "error"
+            finally:
+                rt3.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_starts_without_api_key_and_recovers_after_env_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from luban.agent.models import ModelNotConfiguredError
+
+    paths, ws = _make_env(tmp_path)
+    ws2 = tmp_path / "ws2"
+    ws2.mkdir()
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_ADMIN_KEY", raising=False)
+
+    async def _run() -> None:
+        async with open_checkpointer(paths.checkpoints_db) as checkpointer:
+            runtime = AgentSessionRuntime(
+                LubanConfig(),
+                paths,
+                ws,
+                checkpointer,
+            )
+            try:
+                assert runtime.is_model_configured is False
+                assert runtime.unconfigured_reason is not None
+                assert "OPENAI_API_KEY" in runtime.unconfigured_reason
+
+                # Switching approval mode and workspace must not fail when unconfigured.
+                assert runtime.set_approval_mode("auto_allow") == "auto_allow"
+                assert runtime.set_workspace(ws2) == ws2.resolve()
+                assert runtime.is_model_configured is False
+
+                # Running a turn raises a clear, user-friendly ModelNotConfiguredError.
+                with pytest.raises(ModelNotConfiguredError, match="尚未配置模型"):
+                    await runtime.run_turn("t-unconf", "hello")
+
+                # Writing a key to .env allows lazy recovery on next turn without restart.
+                paths.env_file.write_text("OPENAI_API_KEY=sk-test-lazy-123\n", encoding="utf-8")
+                try:
+                    runtime._ensure_model_configured()
+                    assert runtime.is_model_configured is True
+                finally:
+                    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+            finally:
+                runtime.close()
+
+            # When default OPENAI_API_KEY is missing but a ready custom provider exists in
+            # providers.json + .env, startup must auto-adopt it immediately.
+            from luban.config import ProviderStore
+
+            store = ProviderStore(paths.home / "providers.json")
+            entry = store.create_provider(
+                name="token-plan",
+                protocol="openai",
+                base_url="https://example.invalid/v1",
+                models=["qwen3.7-max", "deepseek-v4-pro"],
+            )
+            paths.env_file.write_text(
+                f"{entry.api_key_env}=sk-token-plan-456\n",
+                encoding="utf-8",
+            )
+            rt_adopted = AgentSessionRuntime(LubanConfig(), paths, ws, checkpointer)
+            try:
+                assert rt_adopted.is_model_configured is True
+                assert rt_adopted.current_model_name() == "openai:qwen3.7-max"
+                assert rt_adopted.config.model.api_key_env == entry.api_key_env
+            finally:
+                rt_adopted.close()
+                monkeypatch.delenv(entry.api_key_env, raising=False)
 
     asyncio.run(_run())

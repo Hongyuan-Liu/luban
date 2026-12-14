@@ -13,15 +13,15 @@
   - **Prompt Cache 守恒**：单会话内冻结上下文、记忆与技能索引，稳定命中高比例缓存；
   - **有界长期记忆与学习反思**：`MEMORY.md` / `USER.md` 字符预算控制、文件锁并发安全、注入扫描，以及零额外调用的 `LearningNudgeMiddleware`（下轮搭便车提醒沉淀用户偏好与项目经验，可配置开关）；
   - **双轨 SQLite 持久化**：LangGraph `AsyncSqliteSaver` 支持 `/undo` / `/retry` / `/compress` 时间旅行，`SessionArchive` 提供 FTS5 零 LLM 调用全文检索与 Token/Cache 遥测；
-  - **安全防线**：高危 Shell 命令正则识别、交互式 `[y/s/a/n/e]` HITL 审批、SSRF 防护 `web_fetch`、可选 MCP 工具加载与正则 `grep` 后端。
+  - **安全防线与有界循环**：高危 Shell 命令正则识别、交互式 `[y/s/a/n/e]` HITL 审批、有界循环预算与连续工具失败熔断（`LoopGuardMiddleware`，中止后自动修补状态保持会话可续接）、独立只读 `reviewer` 子代理（`/review`）、单轮 `runs` 轨迹遥测、SSRF 防护 `web_fetch`、可选 MCP 工具加载与正则 `grep` 后端。
 
 ```mermaid
 flowchart TD
     Surfaces["入口层: cli/ (TUI & 子命令) | web/ (轻量三栏工作台 & 模型配置)"] --> Runtime["会话运行时: runtime/ (AgentSessionRuntime, 流式事件, /resume /undo /compress)"]
-    Runtime --> Agent["装配层: agent/ (build_hermes_agent, CompositeBackend, Models, SubAgents)"]
+    Runtime --> Agent["装配层: agent/ (build_luban_agent, CompositeBackend, Models, SubAgents)"]
     Agent --> Ext["扩展层: middleware/ (5 个核心中间件) | tools/ (ToolsetRegistry & MCP)"]
     Ext --> Domain["领域层: memory/ | skills/ | security/ | storage/"]
-    Domain --> Config["基础层: config/ (HermesPaths, HermesConfig, 密钥脱敏)"]
+    Domain --> Config["基础层: config/ (LubanPaths, LubanConfig, 密钥脱敏)"]
     Agent --> SDK["DeepAgents 0.7.41 + LangChain / LangGraph"]
 ```
 
@@ -39,6 +39,8 @@ luban
 
 # 2. 启动轻量三栏 Web 工作台（默认 http://127.0.0.1:8765）
 luban web
+#    自定义 IP / 端口 / 初始工作区，并开启局域网鉴权（可选）：
+LUBAN_WEB_TOKEN=你的强随机密钥 luban web --host 0.0.0.0 --port 9000 -w /path/to/project
 
 # 3. 续接上次会话 / 恢复指定会话（退出时也会自动打印恢复命令）
 luban -c
@@ -102,13 +104,13 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 │   ├── memory/                      # 有界策展记忆 (MEMORY.md / USER.md)
 │   ├── skills/                      # SKILL.md 生命周期管理、通用技能包安装器、内置技能
 │   ├── tools/                       # ToolsetRegistry、memory/skill/session_search/web_fetch/MCP
-│   ├── middleware/                  # 冻结上下文、冻结记忆、学习反思提醒、渐进技能、增量归档、非交互拦截
-│   ├── agent/                       # build_hermes_agent、正则 grep 后端、ModelFactory、SubAgents
-│   ├── runtime/                     # 异步流式状态机、HITL 恢复、/resume /undo /retry /compress
+│   ├── middleware/                  # 冻结上下文、冻结记忆、学习反思提醒、循环熔断护栏、渐进技能、增量归档、非交互拦截
+│   ├── agent/                       # build_luban_agent、正则 grep 后端、ModelFactory、SubAgents (researcher / reviewer)
+│   ├── runtime/                     # 异步流式状态机、有界循环与状态修补、HITL 恢复、/review /resume /undo /retry /compress
 │   ├── web/                         # 本地 FastAPI 服务、统一设置中心（模型/配置/MCP）、零构建前端
 │   │   └── static/                  # index.html / styles.css / logo.png / markdown.js / app.js / sidebar.js / composer.js / inspector.js / providers.js
 │   └── cli/                         # Click CLI、Rich + Prompt Toolkit TUI、交互式会话选择器
-├── tests/                           # 纯离线单元与端到端集成测试（83 用例）
+├── tests/                           # 纯离线单元与端到端集成测试（96 用例）
 ├── docs/                            # 使用手册、演进规划、架构研究文档与 SWE-bench 评测报告
 ├── evals/                           # SWE-bench Lite 双端可复现评测框架
 └── pyproject.toml
@@ -120,6 +122,7 @@ uv tool install dist/luban-0.1.0-py3-none-any.whl
 
 | 文档 | 内容 |
 | --- | --- |
+| [源码实战教程（00–08）](docs/tutorial/00-README.md) | 基于真实 `luban/` 源码的 9 篇工程实战教程（调用链、配置、装配、工具安全、记忆技能、有界运行时、双端交互与从零搭建 Agent 蓝图） |
 | [使用手册](docs/USAGE.md) | 零废话日常使用指南（CLI、Web 模型配置、技能包安装、MCP） |
 | [演进规划](docs/ROADMAP.md) | 当前项目审查结论与 P0–P3 阶段性迭代路线图 |
 | [第 0–5 章架构导读](docs/00-hermes-feature-map.md) | Hermes 工程机制拆解、DeepAgents SDK 映射、Prompt Cache 守恒、自学习闭环与 HITL 踩坑笔记 |

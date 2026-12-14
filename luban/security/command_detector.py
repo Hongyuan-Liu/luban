@@ -1,4 +1,23 @@
-"""Shell command normalization and dangerous-command pattern detection."""
+"""Shell 命令规范化与分类高危命令检测器。
+
+背景与职责：
+    智能体在终端中执行命令前，需要识别高破坏性或高敏感度的 shell 操作以决定是否拦截或
+    交由人工审批。若直接对原始字符串做正则匹配，容易被全角字符、零宽不可见字符、反斜杠
+    续行符或多余空白绕过。
+
+核心设计：
+    1. 统一预处理：`normalize_command` 先执行 Unicode NFKC 标准化，再移除不可见字符、
+       拼接反斜杠续行并折叠连续空白，降低变体写法带来的漏报。
+    2. 分类正则规则表：`_COMMAND_RULES` 按七大风险分类组织检测规则：
+       - `recursive_delete`：递归强制删除文件或针对根目录/家目录的递归删除。
+       - `remote_pipe_exec`：下载远端内容或解码 Base64 后直接交给 shell/脚本解释器执行。
+       - `destructive_disk`：磁盘格式化、分区擦除或直接向原始块设备写入。
+       - `unsafe_permissions`：设置 `777`/SUID 权限或递归修改关键系统目录属主。
+       - `git_destructive`：强推覆盖远端历史、硬重置或强制清理/删分支等破坏性 Git 操作。
+       - `credential_access`：直接读取或复制 SSH 私钥、系统 shadow、云凭证与 `.env` 文件。
+       - `system_control`：关机重启、修改系统服务状态、批量杀进程、清空防火墙、fork 炸弹
+         以及提权或动态链接库预加载注入。
+"""
 
 from __future__ import annotations
 
@@ -13,7 +32,13 @@ _WHITESPACE_RE = re.compile(r"[ \t\r\n]+")
 
 @dataclass(frozen=True, slots=True)
 class DangerMatch:
-    """Structured match describing why a shell command is considered dangerous."""
+    """表示一条命中的高危 shell 命令检测结果。
+
+    Attributes:
+        category: 风险所属分类标识（如 `"recursive_delete"`、`"git_destructive"`）。
+        pattern_key: 命中的具体规则键名（如 `"rm_rf"`、`"git_push_force"`）。
+        reason: 面向人工审批界面展示的规则触发原因说明。
+    """
 
     category: str
     pattern_key: str
@@ -22,6 +47,15 @@ class DangerMatch:
 
 @dataclass(frozen=True, slots=True)
 class _CommandRule:
+    """内部使用的单条高危命令正则规则定义。
+
+    Attributes:
+        category: 规则所属的风险分类标识。
+        pattern_key: 规则唯一键名。
+        reason: 规则命中时写入 `DangerMatch.reason` 的说明文本。
+        pattern: 已编译的正则表达式对象。
+    """
+
     category: str
     pattern_key: str
     reason: str
@@ -29,7 +63,6 @@ class _CommandRule:
 
 
 _COMMAND_RULES: tuple[_CommandRule, ...] = (
-    # recursive_delete
     _CommandRule(
         category="recursive_delete",
         pattern_key="rm_rf",
@@ -58,7 +91,6 @@ _COMMAND_RULES: tuple[_CommandRule, ...] = (
         reason="Recursive `find ... -delete` on root or home directory.",
         pattern=re.compile(r"\bfind\s+(?:/(?:\s|$)|~/?\s|\$HOME\s)[^\n;&|]*-delete\b"),
     ),
-    # remote_pipe_exec
     _CommandRule(
         category="remote_pipe_exec",
         pattern_key="curl_wget_pipe_shell",
@@ -92,7 +124,6 @@ _COMMAND_RULES: tuple[_CommandRule, ...] = (
             r")"
         ),
     ),
-    # destructive_disk
     _CommandRule(
         category="destructive_disk",
         pattern_key="mkfs",
@@ -117,7 +148,6 @@ _COMMAND_RULES: tuple[_CommandRule, ...] = (
         reason="Direct shell redirection into a raw block device.",
         pattern=re.compile(r">\s*/dev/(?:sd[a-z]|nvme|vd[a-z]|hd[a-z]|xvd[a-z]|disk)"),
     ),
-    # unsafe_permissions
     _CommandRule(
         category="unsafe_permissions",
         pattern_key="chmod_world_or_suid",
@@ -133,7 +163,6 @@ _COMMAND_RULES: tuple[_CommandRule, ...] = (
             r"(?:/(?:\s|$)|/etc\b|/usr\b|/var\b|/bin\b|/lib\b)"
         ),
     ),
-    # git_destructive
     _CommandRule(
         category="git_destructive",
         pattern_key="git_push_force",
@@ -158,7 +187,6 @@ _COMMAND_RULES: tuple[_CommandRule, ...] = (
         reason="`git branch -D` force-deletes a branch without merge check.",
         pattern=re.compile(r"\bgit\s+branch\s+-D\b"),
     ),
-    # credential_access
     _CommandRule(
         category="credential_access",
         pattern_key="read_ssh_keys",
@@ -186,7 +214,6 @@ _COMMAND_RULES: tuple[_CommandRule, ...] = (
             r"(?:^|\s|/)\.env(?:\.[a-zA-Z0-9_-]+)?(?:\s|$)"
         ),
     ),
-    # system_control
     _CommandRule(
         category="system_control",
         pattern_key="power_control",
@@ -231,7 +258,18 @@ _COMMAND_RULES: tuple[_CommandRule, ...] = (
 
 
 def normalize_command(command: str) -> str:
-    """Normalize unicode, strip invisible chars, and collapse whitespace for matching."""
+    r"""规范化 shell 命令文本，便于后续高危规则检测与白名单匹配。
+
+    功能描述：
+        依次执行 Unicode NFKC 标准化、删除零宽与双向控制等不可见字符、合并反斜杠
+        续行符（`\` 后接 `\n` 或 `\r\n`），并将连续空白字符折叠为单个空格后去除首尾空白。
+
+    Args:
+        command: 原始 shell 命令字符串。
+
+    Returns:
+        规范化处理后的单行命令字符串。
+    """
     text = unicodedata.normalize("NFKC", command)
     text = _INVISIBLE_CHARS_RE.sub("", text)
     text = _LINE_CONTINUATION_RE.sub("", text)
@@ -239,10 +277,18 @@ def normalize_command(command: str) -> str:
 
 
 class DangerousCommandDetector:
-    """Categorized regex detector for dangerous shell commands."""
+    """基于 `_COMMAND_RULES` 分类正则表的高危 shell 命令检测器。"""
 
     def detect(self, command: str) -> list[DangerMatch]:
-        """Return all matching danger rules for `command`."""
+        """检测给定 shell 命令命中的所有高危规则。
+
+        Args:
+            command: 待检测的原始 shell 命令字符串。
+
+        Returns:
+            命中的所有 `DangerMatch` 列表；若命令规范化后为空或未命中任何规则，
+            返回空列表。
+        """
         normalized = normalize_command(command)
         if not normalized:
             return []

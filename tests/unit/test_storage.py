@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 
+from luban.runtime.events import TurnCompleted
 from luban.storage import (
     ArchivedMessage,
+    ArchivedRun,
     ArchivedSession,
     DiscoveryHit,
     ScrollWindow,
@@ -261,3 +263,99 @@ def test_session_archive_thread_safety_and_wal_mode(tmp_path: Path) -> None:
         assert sessions[0].message_count == 60
     finally:
         archive.close()
+
+
+def test_session_archive_record_and_list_runs_redacts_secrets(tmp_path: Path) -> None:
+    archive = SessionArchive(tmp_path / "archive.sqlite")
+    try:
+        run = archive.record_run(
+            run_id="run-1",
+            thread_id="thread-a",
+            session_id="sess-1",
+            source="web",
+            model="openai:gpt-4o",
+            started_at="2026-12-01T00:00:00Z",
+            ended_at="2026-12-01T00:00:02Z",
+            latency_ms=2000,
+            stop_reason="circuit_breaker",
+            input_tokens=120,
+            output_tokens=40,
+            cache_read_tokens=80,
+            tool_calls=3,
+            error_message="Failed with key sk-1234567890abcdef1234567890",
+        )
+        assert isinstance(run, ArchivedRun)
+        assert run.stop_reason == "circuit_breaker"
+        assert "sk-1234567890abcdef1234567890" not in (run.error_message or "")
+        assert "[REDACTED]" in (run.error_message or "")
+
+        rows = archive.list_runs(thread_id="thread-a", limit=10)
+        assert len(rows) == 1
+        assert rows[0].run_id == "run-1"
+        assert rows[0].latency_ms == 2000
+        assert rows[0].input_tokens == 120
+        assert rows[0].output_tokens == 40
+        assert rows[0].cache_read_tokens == 80
+        assert rows[0].tool_calls == 3
+    finally:
+        archive.close()
+
+
+def test_session_archive_list_runs_ordering_and_turn_completed_metadata(tmp_path: Path) -> None:
+    archive = SessionArchive(tmp_path / "archive.sqlite")
+    try:
+        archive.create_session("s-a", "thread-a")
+        r_old = archive.record_run(
+            run_id="run-old",
+            thread_id="thread-a",
+            source="cli",
+            model="openai:gpt-4o",
+            started_at="2026-12-01T00:00:00Z",
+            ended_at="2026-12-01T00:00:01Z",
+            latency_ms=1000,
+            stop_reason="completed",
+        )
+        assert r_old.session_id is None
+        assert r_old.error_message is None
+
+        archive.record_run(
+            run_id="run-new",
+            thread_id="thread-b",
+            source="web",
+            model="anthropic:claude",
+            started_at="2026-12-01T00:01:00Z",
+            ended_at="2026-12-01T00:01:03Z",
+            latency_ms=3000,
+            stop_reason="timeout",
+        )
+
+        all_runs = archive.list_runs(limit=10)
+        assert [r.run_id for r in all_runs] == ["run-new", "run-old"]
+        assert archive.list_runs(limit=1)[0].run_id == "run-new"
+        assert archive.list_runs(limit=0) == []
+        assert [r.run_id for r in archive.list_runs(thread_id="thread-a")] == ["run-old"]
+
+        assert archive.delete_thread("thread-a") == 1
+        assert archive.list_runs(thread_id="thread-a") == []
+        assert [r.run_id for r in archive.list_runs(limit=10)] == ["run-new"]
+    finally:
+        archive.close()
+
+    default_evt = TurnCompleted(thread_id="t1", final_text="ok")
+    assert default_evt.run_id == ""
+    assert default_evt.latency_ms == 0
+    assert default_evt.stop_reason == "completed"
+    assert default_evt.tool_calls == 0
+
+    meta_evt = TurnCompleted(
+        thread_id="t1",
+        final_text="stopped",
+        run_id="run-9",
+        latency_ms=420,
+        stop_reason="max_iterations",
+        tool_calls=5,
+    )
+    assert meta_evt.run_id == "run-9"
+    assert meta_evt.latency_ms == 420
+    assert meta_evt.stop_reason == "max_iterations"
+    assert meta_evt.tool_calls == 5

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const MD = window.HermesMarkdown;
+  const MD = window.LubanMarkdown;
   const STORAGE_KEYS = {
     theme: 'dh_theme_agy',
     token: 'dh_bearer_token',
@@ -18,7 +18,9 @@
     return `web-${Math.random().toString(36).slice(2, 10)}`;
   }
 
-  function makeDraftChat(id = makeDraftId()) {
+  let state = null;
+
+  function makeDraftChat(id = makeDraftId(), workspaceDir = '') {
     return {
       id,
       title: '新对话',
@@ -29,18 +31,22 @@
       persisted: false,
       archived: false,
       loaded: true,
+      workspaceDir: workspaceDir || (state && state.activeWorkspace) || '',
       messages: [],
     };
   }
 
   const initialDraft = makeDraftChat(localStorage.getItem(STORAGE_KEYS.activeChat) || makeDraftId());
 
-  const state = {
+  state = {
     token: localStorage.getItem(STORAGE_KEYS.token) || '',
     theme: localStorage.getItem(STORAGE_KEYS.theme) || 'light',
     activeTab: 'memory',
     chats: { [initialDraft.id]: initialDraft },
     activeChatId: initialDraft.id,
+    workspaces: [],
+    activeWorkspace: '',
+    collapsedWorkspaces: {},
     statusData: null,
     providersData: null,
     selectedProviderId: null,
@@ -161,6 +167,20 @@
     }
   }
 
+  const STOP_REASON_LABELS = {
+    circuit_breaker: '已熔断',
+    max_iterations: '步数上限',
+    timeout: '已超时',
+    cancelled: '已停止',
+  };
+
+  function fmtLatency(ms) {
+    const val = Number(ms || 0);
+    if (val <= 0) return '';
+    if (val < 1000) return `${Math.round(val)}ms`;
+    return `${(val / 1000).toFixed(1)}s`;
+  }
+
   function tsToMs(ts) {
     if (!ts) return 0;
     if (typeof ts === 'number') return ts;
@@ -191,7 +211,7 @@
       const welcome = document.createElement('div');
       welcome.className = 'welcome-card';
       welcome.innerHTML = `
-        <img class="welcome-logo" src="/static/logo.png?v=29" alt="Luban" width="64" height="64" />
+        <img class="welcome-logo" src="/static/logo.png?v=39" alt="Luban" width="64" height="64" />
         <h2 class="welcome-title">${getTimeGreeting()}，今天想一起打造什么？</h2>
         <p class="welcome-sub">输入消息开始对话，或输入 <code>/</code> 呼出命令与技能</p>
       `;
@@ -212,7 +232,7 @@
     const avatar = document.createElement('div');
     avatar.className = 'msg-avatar';
     if (msg.role === 'assistant') {
-      avatar.innerHTML = '<img class="msg-avatar-logo" src="/static/logo.png?v=29" alt="Luban" width="28" height="28" />';
+      avatar.innerHTML = '<img class="msg-avatar-logo" src="/static/logo.png?v=39" alt="Luban" width="28" height="28" />';
     } else {
       avatar.textContent = msg.role === 'user' ? '你' : '!';
     }
@@ -319,6 +339,17 @@
     const timeSpan = document.createElement('span');
     timeSpan.textContent = fmtTime(msg.ts);
     footer.appendChild(timeSpan);
+    if (msg.latencyMs > 0) {
+      const latSpan = document.createElement('span');
+      latSpan.textContent = fmtLatency(msg.latencyMs);
+      footer.appendChild(latSpan);
+    }
+    const stopLabel = STOP_REASON_LABELS[msg.stopReason];
+    if (stopLabel) {
+      const stopSpan = document.createElement('span');
+      stopSpan.textContent = stopLabel;
+      footer.appendChild(stopSpan);
+    }
     if (msg.text) {
       const copyBtn = document.createElement('button');
       copyBtn.className = 'msg-copy-link';
@@ -470,6 +501,7 @@
           stream: true,
           context_paths: reqContextPaths,
           attached_files: reqAttachedFiles,
+          workspace_dir: chat.workspaceDir || state.activeWorkspace || undefined,
         }),
         signal: state.abortController.signal,
       });
@@ -532,9 +564,27 @@
             if (ev.message) toast(ev.message, 'info');
           } else if (evType === 'done') {
             const finalText = ev.text || ev.reply || '';
-            if (!assistantMsg.text && finalText) {
-              assistantMsg.text = finalText;
-              changed = true;
+            const isGuardStop =
+              ev.stop_reason === 'circuit_breaker' ||
+              ev.stop_reason === 'max_iterations' ||
+              ev.stop_reason === 'timeout';
+            if (finalText) {
+              if (!assistantMsg.text) {
+                assistantMsg.text = finalText;
+                changed = true;
+              } else if (isGuardStop && !assistantMsg.text.includes(finalText)) {
+                assistantMsg.text += `\n\n${finalText}`;
+                changed = true;
+              }
+            }
+            if (typeof ev.latency_ms === 'number' && ev.latency_ms > 0) {
+              assistantMsg.latencyMs = ev.latency_ms;
+            }
+            if (ev.stop_reason) {
+              assistantMsg.stopReason = ev.stop_reason;
+            }
+            if (typeof ev.tool_calls === 'number') {
+              assistantMsg.toolCalls = ev.tool_calls;
             }
           } else if (evType === 'error') {
             const errMsg = ev.error || '未知错误';
@@ -556,6 +606,7 @@
       assistantMsg.streaming = false;
       if (err.name === 'AbortError') {
         assistantMsg.text = assistantMsg.text || '（已停止生成）';
+        if (!assistantMsg.stopReason) assistantMsg.stopReason = 'cancelled';
       } else {
         assistantMsg.text = `> ⚠️ 请求失败：${err.message}`;
         toast(`发送失败：${err.message}`, 'err');
@@ -627,7 +678,74 @@
     } catch (_) {}
   }
 
+  function workspaceBasename(pathStr) {
+    if (!pathStr) return '';
+    const cleaned = String(pathStr).replace(/[\\/]+$/, '');
+    const parts = cleaned.split(/[\\/]/);
+    return parts[parts.length - 1] || cleaned;
+  }
+
+  function updateActiveWorkspaceLabel() {
+    const el = $('active-workspace-label');
+    if (!el) return;
+    const active = state.activeWorkspace || '';
+    if (!active) {
+      el.style.display = 'none';
+      return;
+    }
+    const ws = (state.workspaces || []).find((w) => w.path === active);
+    const name = (ws && ws.name) || workspaceBasename(active);
+    el.style.display = 'inline-flex';
+    el.title = `当前工作目录：${active}（点击打开或切换项目）`;
+    el.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>${MD.escapeHtml(name)}</span>`;
+  }
+
+  async function loadWorkspaces() {
+    try {
+      const data = await apiFetch('/v1/workspaces');
+      state.workspaces = data.workspaces || [];
+      state.activeWorkspace = data.active || '';
+      Object.values(state.chats).forEach((c) => {
+        if (!c.persisted && !c.workspaceDir && state.activeWorkspace) {
+          c.workspaceDir = state.activeWorkspace;
+        }
+      });
+      updateActiveWorkspaceLabel();
+    } catch (_) {}
+  }
+
+  async function switchWorkspace(path, { silent = false } = {}) {
+    if (!path) return false;
+    try {
+      const data = await apiFetch('/v1/workspaces/active', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+      state.workspaces = data.workspaces || state.workspaces;
+      state.activeWorkspace = data.active || path;
+      state.workspaceFilesCache = [];
+      state.attachedPaths = [];
+      if (window.DH.renderAttachedContextBar) {
+        window.DH.renderAttachedContextBar();
+      }
+      updateActiveWorkspaceLabel();
+      await loadStatus();
+      if (window.DH.renderSidebar) {
+        window.DH.renderSidebar();
+      }
+      if (!silent) {
+        toast(`已切换项目：${workspaceBasename(state.activeWorkspace)}`, 'ok');
+      }
+      return true;
+    } catch (err) {
+      toast(`切换项目失败：${err.message}`, 'err');
+      return false;
+    }
+  }
+
   async function refreshAll() {
+    await loadWorkspaces();
     await Promise.all([
       loadStatus(),
       loadProviders(),
@@ -636,35 +754,6 @@
       window.DH.loadThreads(),
     ]);
     renderInspector();
-  }
-
-  function openAuthModal() {
-    const wrap = document.createElement('div');
-    wrap.className = 'form-grid';
-    wrap.innerHTML = `
-      <div class="form-label">若服务端设置了 DEEPAGENTS_HERMES_GATEWAY_TOKEN，请在此输入（仅保存在当前浏览器 localStorage）。</div>
-      <input id="modal-token-input" class="input" type="password" placeholder="留空表示无鉴权" />
-    `;
-    const inp = wrap.querySelector('#modal-token-input');
-    inp.value = state.token;
-    openModal({
-      title: '配置 Gateway Bearer Token',
-      bodyEl: wrap,
-      footerButtons: [
-        { label: '取消', onClick: closeModal },
-        {
-          label: '保存并重新连接',
-          cls: 'btn-primary',
-          onClick: async () => {
-            state.token = inp.value.trim();
-            localStorage.setItem(STORAGE_KEYS.token, state.token);
-            closeModal();
-            await refreshAll();
-            toast('Token 已更新', 'ok');
-          },
-        },
-      ],
-    });
   }
 
   // ---------- Event Wiring & Bootstrap ----------
@@ -722,6 +811,12 @@
 
     $('new-chat-btn').onclick = () => window.DH.createNewChat();
     $('sidebar-filter').oninput = () => window.DH.renderSidebar();
+    const wsLabel = $('active-workspace-label');
+    if (wsLabel) {
+      wsLabel.onclick = () => {
+        if (window.DH.openFolderPickerModal) window.DH.openFolderPickerModal();
+      };
+    }
 
     document.querySelectorAll('.tab').forEach((tab) => {
       tab.onclick = () => {
@@ -784,7 +879,6 @@
     makeDraftChat,
     saveActiveChatId,
     tsToMs,
-    openAuthModal,
     fmtNum,
     fmtTime,
     renderMessages,
@@ -792,13 +886,14 @@
     loadSkills,
     loadStatus,
     loadProviders,
+    loadWorkspaces,
+    switchWorkspace,
+    updateActiveWorkspaceLabel,
+    workspaceBasename,
     refreshAll,
     renderInspector: () => window.DH._renderInspector && window.DH._renderInspector(),
-    openSessionTranscriptModal: (sid) =>
-      window.DH._openSessionTranscriptModal && window.DH._openSessionTranscriptModal(sid),
     openProviderStudioModal: () =>
       window.DH._openProviderStudioModal && window.DH._openProviderStudioModal(),
-    renderSystemTab: (el) => window.DH._renderSystemTab && window.DH._renderSystemTab(el),
   };
 
   window.addEventListener('DOMContentLoaded', () => {

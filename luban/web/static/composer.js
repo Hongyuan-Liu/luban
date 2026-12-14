@@ -17,6 +17,7 @@
     { cmd: '/undo', desc: '撤销上一轮对话状态' },
     { cmd: '/retry', desc: '重发刚才被撤销的问题' },
     { cmd: '/skills', desc: '列出全部可用内置与用户技能' },
+    { cmd: '/review', desc: '调用独立只读评审器审查当前工作区变更（/review [关注点]）' },
     { cmd: '/stop', desc: '取消当前正在执行的轮次' },
     { cmd: '/help', desc: '显示可用斜杠命令说明' },
   ];

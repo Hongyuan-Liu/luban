@@ -226,5 +226,5 @@
     return html.join('\n');
   }
 
-  global.HermesMarkdown = { render: renderMarkdown, escapeHtml };
+  global.LubanMarkdown = { render: renderMarkdown, escapeHtml };
 })(window);

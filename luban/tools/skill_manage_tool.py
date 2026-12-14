@@ -1,4 +1,10 @@
-"""Self-evolving skill management LangChain tool."""
+"""可复用技能管理（`skill_manage`）LangChain 工具实现。
+
+本模块将 `SkillManager` 暴露的技能生命周期与附属文件管理接口封装为单个 `skill_manage` 工具，
+支持 `list`、`read`、`create`、`edit`、`patch`、`delete`、`write_file` 和 `remove_file`
+八种操作。工具对缺少必要参数（如 `name` 或 `rel_path`）及未知操作名均返回结构化错误 JSON，
+避免直接抛错打断模型执行，并通过 `_serialize_skill_result` 统一输出操作结果格式。
+"""
 
 from __future__ import annotations
 
@@ -11,6 +17,15 @@ from luban.skills import SkillManager, SkillResult
 
 
 def _serialize_skill_result(action: str, result: SkillResult) -> str:
+    """将 `SkillResult` 序列化为统一的 JSON 字符串。
+
+    Args:
+        action: 本次执行的技能管理操作名（如 `"create"`、`"patch"`、`"write_file"`）。
+        result: `SkillManager` 返回的结构化执行结果。
+
+    Returns:
+        包含 `success`、`action`、`name`、`path`、`message` 和 `error` 字段的 UTF-8 JSON 字符串。
+    """
     payload: dict[str, Any] = {
         "success": result.success,
         "action": action,
@@ -23,7 +38,19 @@ def _serialize_skill_result(action: str, result: SkillResult) -> str:
 
 
 def create_skill_manage_tool(manager: SkillManager) -> BaseTool:
-    """Create the `skill_manage` tool bound to a `SkillManager` instance."""
+    """创建绑定到指定 `SkillManager` 实例的 `skill_manage` 工具。
+
+    功能描述:
+        将 `manager` 的列出、读取、创建、编辑、局部补丁、删除及附属文件读写方法统一分发到
+        单个工具入口中；除 `list` 外均强制校验 `name` 非空，`write_file` 与 `remove_file`
+        额外校验 `rel_path` 非空，`patch` 在未指定 `rel_path` 时默认修改 `SKILL.md`。
+
+    Args:
+        manager: 负责技能目录校验、文件读写与安全防护的 `SkillManager` 实例。
+
+    Returns:
+        可直接注册给 LangChain / DeepAgents 使用的 `BaseTool` 实例（工具名 `skill_manage`）。
+    """
 
     @tool("skill_manage")
     def skill_manage_tool(

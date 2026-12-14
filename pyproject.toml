@@ -48,3 +48,18 @@ target-version = "py311"
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.pyright]
+typeCheckingMode = "off"
+pythonVersion = "3.13"
+include = ["luban", "tests"]
+exclude = [
+    "evals",
+    "logs",
+    "build",
+    "dist",
+    ".venv",
+    "**/__pycache__",
+]
+venvPath = "."
+venv = ".venv"

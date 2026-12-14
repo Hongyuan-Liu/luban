@@ -1,4 +1,4 @@
-"""Unit tests for the `dhermes` Click CLI, REPL, HITL prompts, and subcommands."""
+"""Unit tests for the `luban` Click CLI, REPL, HITL prompts, and subcommands."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from langchain_core.tools import BaseTool, tool
 from luban.cli.app import cli, main
 from luban.cli.repl import run_repl
 from luban.config import (
-    HermesConfig,
+    LubanConfig,
     MCPServerConfig,
     SecurityConfig,
     load_config,
@@ -173,7 +173,7 @@ def test_cli_repl_slash_command_and_hitl_approval_prompt(tmp_path: Path) -> None
     outputs: list[str] = []
     asyncio.run(
         run_repl(
-            config=HermesConfig(security=SecurityConfig(approval_mode="prompt")),
+            config=LubanConfig(security=SecurityConfig(approval_mode="prompt")),
             paths=paths,
             workspace_dir=ws,
             model_override=fake_llm,
@@ -228,7 +228,7 @@ def test_cli_repl_keyboard_interrupt_cancels_turn_and_eof_exits(tmp_path: Path) 
     outputs: list[str] = []
     asyncio.run(
         run_repl(
-            config=HermesConfig(),
+            config=LubanConfig(),
             paths=paths,
             workspace_dir=ws,
             model_override=SlowSigintLLM(),
@@ -283,7 +283,7 @@ def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
     called: dict[str, Any] = {}
 
     async def fake_run_repl(
-        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+        config: LubanConfig, paths: Any, workspace_dir: Path, **kwargs: Any
     ) -> str:
         called["config"] = config
         called["paths"] = paths
@@ -300,7 +300,7 @@ def test_cli_bare_invocation_routes_to_chat_and_web_wiring(
     web_called: dict[str, Any] = {}
 
     async def fake_serve_web(
-        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+        config: LubanConfig, paths: Any, workspace_dir: Path, **kwargs: Any
     ) -> None:
         del config, paths, workspace_dir
         web_called.update(kwargs)
@@ -346,7 +346,7 @@ def test_cli_repl_invalid_model_slash_command_does_not_crash(
     outputs: list[str] = []
     asyncio.run(
         run_repl(
-            config=HermesConfig(),
+            config=LubanConfig(),
             paths=paths,
             workspace_dir=ws,
             model_override=ScriptedFakeChatModel(responses=[AIMessage(content="ok")]),
@@ -392,7 +392,7 @@ def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr("luban.cli.repl.MCPLoader", _FakeMCPLoader)
 
     # 1. When "mcp" is NOT enabled, MCPLoader must not be called.
-    disabled_cfg = HermesConfig(
+    disabled_cfg = LubanConfig(
         mcp_servers={"demo": MCPServerConfig(transport="stdio", command="echo")}
     )
     save_config(paths, disabled_cfg)
@@ -411,7 +411,7 @@ def test_cli_wires_mcp_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert "mcp_ping" not in oneshot_llm_disabled.bound_tool_names
 
     # 2. When "mcp" IS enabled, oneshot and REPL load MCP tools.
-    enabled_cfg = HermesConfig(
+    enabled_cfg = LubanConfig(
         mcp_servers={"demo": MCPServerConfig(transport="stdio", command="echo")}
     )
     enabled_cfg.toolsets.enabled = [*enabled_cfg.toolsets.enabled, "mcp"]
@@ -513,7 +513,7 @@ def test_cli_continue_and_resume_flags_resolve_thread(
     captured_threads: list[str | None] = []
 
     async def fake_run_repl(
-        config: HermesConfig, paths: Any, workspace_dir: Path, **kwargs: Any
+        config: LubanConfig, paths: Any, workspace_dir: Path, **kwargs: Any
     ) -> str:
         del config, paths, workspace_dir
         captured_threads.append(kwargs.get("thread_id"))
@@ -530,3 +530,61 @@ def test_cli_continue_and_resume_flags_resolve_thread(
     )
     assert res_r.exit_code == 0
     assert captured_threads[-1] == "thread-older-111"
+
+
+def test_tui_persistent_toolbar_streaming_and_queue_preview(tmp_path: Path) -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from luban.cli.tui import TerminalUI
+
+    queued = ["顺便把单测补齐"]
+    buf = StringIO()
+    tui = TerminalUI(
+        history_file=tmp_path / "hist",
+        workspace_dir=tmp_path,
+        get_status=lambda: {
+            "model": "openai:qwen3.7-max",
+            "approval_mode": "prompt",
+            "input_tokens": 120,
+            "output_tokens": 45,
+        },
+        get_skills=list,
+        get_queued=lambda: list(queued),
+        on_pop_queued=lambda: queued.pop() if queued else None,
+    )
+    tui.console = Console(file=buf, width=100, force_terminal=False)
+
+    # Idle with queued item shows 2-line toolbar with queue preview
+    tb_idle_q = tui._render_toolbar().value
+    assert "排队(1)" in tb_idle_q
+    assert "顺便把单测补齐" in tb_idle_q
+
+    # Busy + active tool shows spinner, tool name, queue, and Esc hint
+    tui.start_turn()
+    tui.on_tool_start("c1", "execute", {"command": "pytest -q"})
+    tb_busy = tui._render_toolbar().value
+    assert "execute" in tb_busy
+    assert "Esc 取消" in tb_busy
+    assert "排队(1)" in tb_busy
+
+    # Incremental Markdown flush: complete paragraph flushes, unclosed fence waits
+    tui.on_tool_result("c1", "execute", "100 passed")
+    tui.on_text_delta("First paragraph.\n\n```python\nx = 1\n\n")
+    assert "First paragraph." in buf.getvalue()
+    assert "x = 1" not in buf.getvalue()
+    tui.on_text_delta("```\n\n")
+    assert "x = 1" in buf.getvalue()
+
+    # Duplicate status + turn completed text is not printed twice
+    tui.on_status("Stopped: timeout")
+    before_done = buf.getvalue()
+    tui.on_turn_completed("Stopped: timeout", latency_ms=1500, tool_calls=1, stop_reason="timeout")
+    after_done = buf.getvalue()[len(before_done) :]
+    assert "Stopped: timeout" not in after_done
+    assert "已超时" in after_done
+
+    # After turn completes and queue drains, toolbar returns to single line
+    queued.clear()
+    assert "\n" not in tui._render_toolbar().value

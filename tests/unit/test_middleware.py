@@ -1,4 +1,4 @@
-"""Unit tests for the custom DeepAgents Hermes middleware stack."""
+"""Unit tests for the custom DeepAgents Luban middleware stack."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.graph import private_state_field_names
 from langchain.agents import create_agent
@@ -20,9 +21,9 @@ from luban.config import SecurityConfig, resolve_paths
 from luban.memory import CuratedMemoryStore
 from luban.middleware import (
     CommandDenyMiddleware,
-    HermesContextMiddleware,
-    HermesMemoryMiddleware,
-    HermesSkillsMiddleware,
+    LubanContextMiddleware,
+    LubanMemoryMiddleware,
+    LubanSkillsMiddleware,
     SessionArchiveMiddleware,
 )
 from luban.security import ApprovalPolicy
@@ -70,7 +71,9 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
     (tmp_path / "AGENTS.md").write_text("PARENT_OUTSIDE_REPO", encoding="utf-8")
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
-    (repo / ".hermes.md").write_text("---\ntitle: demo\n---\nRepo rules here", encoding="utf-8")
+    (repo / "LUBAN.md").write_text("---\ntitle: demo\n---\nRepo rules here", encoding="utf-8")
+    # Legacy aliases such as .hermes.md / .luban.md are no longer loaded
+    (repo / ".hermes.md").write_text("LEGACY_HERMES_SHOULD_NOT_LOAD", encoding="utf-8")
     sub = repo / "pkg"
     sub.mkdir()
     (sub / "AGENTS.md").write_text(
@@ -80,12 +83,13 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
     paths = resolve_paths(base_dir=tmp_path / "home")
     paths.ensure_dirs()
     paths.soul_file.write_text("Be concise.", encoding="utf-8")
-    mw = HermesContextMiddleware(paths=paths, workspace_dir=sub)
+    mw = LubanContextMiddleware(paths=paths, workspace_dir=sub)
     state_update = mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
     assert state_update is not None
     frozen = state_update["frozen_context"]
     assert "Be concise." in frozen
     assert "Repo rules here" in frozen
+    assert "LEGACY_HERMES_SHOULD_NOT_LOAD" not in frozen
     assert "[BLOCKED:" in frozen
     assert "PARENT_OUTSIDE_REPO" not in frozen
     # Second call with frozen_context already set is a no-op
@@ -113,7 +117,7 @@ def test_context_middleware_freezes_scans_and_respects_git_boundary(tmp_path: Pa
 
 def test_context_middleware_no_git_stops_at_cwd_and_truncates(tmp_path: Path) -> None:
     (tmp_path / "AGENTS.md").write_text("OUTSIDE_CWD_AGENTS", encoding="utf-8")
-    (tmp_path / ".hermes.md").write_text("OUTSIDE_CWD_HERMES", encoding="utf-8")
+    (tmp_path / "LUBAN.md").write_text("OUTSIDE_CWD_LUBAN", encoding="utf-8")
     ws = tmp_path / "project" / "sub"
     ws.mkdir(parents=True)
     # UTF-8 BOM + oversized AGENTS.md in cwd
@@ -121,7 +125,7 @@ def test_context_middleware_no_git_stops_at_cwd_and_truncates(tmp_path: Path) ->
 
     paths = resolve_paths(base_dir=tmp_path / "home")
     paths.ensure_dirs()
-    mw = HermesContextMiddleware(
+    mw = LubanContextMiddleware(
         paths=paths,
         workspace_dir=ws,
         max_file_chars=180,
@@ -132,7 +136,7 @@ def test_context_middleware_no_git_stops_at_cwd_and_truncates(tmp_path: Path) ->
         assert upd is not None
         frozen = upd["frozen_context"]
         assert "OUTSIDE_CWD_AGENTS" not in frozen
-        assert "OUTSIDE_CWD_HERMES" not in frozen
+        assert "OUTSIDE_CWD_LUBAN" not in frozen
         assert "truncated" in frozen.lower()
 
         seen: list[ModelRequest[Any]] = []
@@ -152,7 +156,7 @@ def test_memory_middleware_freezes_snapshot_and_updates_on_new_session(tmp_path:
     store = CuratedMemoryStore(tmp_path, memory_char_limit=200, user_char_limit=100)
     store.load_from_disk()
     store.add("memory", "Repo uses ruff")
-    mw = HermesMemoryMiddleware(store)
+    mw = LubanMemoryMiddleware(store)
 
     async def _run() -> None:
         upd1 = mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
@@ -197,11 +201,11 @@ def test_memory_middleware_freezes_snapshot_and_updates_on_new_session(tmp_path:
     asyncio.run(_run())
 
 
-def test_hermes_skills_middleware_pins_newly_created_skill_without_mutating_metadata(
+def test_luban_skills_middleware_pins_newly_created_skill_without_mutating_metadata(
     tmp_path: Path,
 ) -> None:
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
-    mw = HermesSkillsMiddleware(backend=backend, sources=["/"])
+    mw = LubanSkillsMiddleware(backend=backend, sources=["/"])
     assert mw.name == "SkillsMiddleware"
 
     async def _run() -> None:
@@ -246,7 +250,7 @@ def test_hermes_skills_middleware_pins_newly_created_skill_without_mutating_meta
     asyncio.run(_run())
 
 
-def test_hermes_skills_middleware_source_priority_for_pinned_skill(tmp_path: Path) -> None:
+def test_luban_skills_middleware_source_priority_for_pinned_skill(tmp_path: Path) -> None:
     builtin = tmp_path / "builtin"
     user = tmp_path / "user"
     (builtin / "demo").mkdir(parents=True)
@@ -259,7 +263,7 @@ def test_hermes_skills_middleware_source_priority_for_pinned_skill(tmp_path: Pat
     )
 
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
-    mw = HermesSkillsMiddleware(
+    mw = LubanSkillsMiddleware(
         backend=backend, sources=["/builtin/", "/user/"], disabled_skills=["blocked"]
     )
     (user / "blocked").mkdir(parents=True)
@@ -426,10 +430,10 @@ def test_middleware_stack_private_state_and_create_agent_integration(tmp_path: P
     backend = FilesystemBackend(root_dir=paths.skills_dir, virtual_mode=True)
 
     middlewares = [
-        HermesContextMiddleware(paths=paths, workspace_dir=ws),
-        HermesMemoryMiddleware(store),
+        LubanContextMiddleware(paths=paths, workspace_dir=ws),
+        LubanMemoryMiddleware(store),
         SessionArchiveMiddleware(archive, source="cli", model_name="fake"),
-        HermesSkillsMiddleware(backend=backend, sources=["/"]),
+        LubanSkillsMiddleware(backend=backend, sources=["/"]),
         CommandDenyMiddleware(ApprovalPolicy(SecurityConfig(approval_mode="deny_dangerous"))),
     ]
 
@@ -574,12 +578,166 @@ def test_learning_nudge_middleware_counts_injects_transient_and_resets() -> None
 
 
 def test_learning_nudge_config_toggle_defaults() -> None:
-    from luban.config import HermesConfig
+    from luban.config import LubanConfig
 
-    cfg_default = HermesConfig()
+    cfg_default = LubanConfig()
     assert cfg_default.memory.learning_nudge_enabled is True
     assert cfg_default.memory.learning_nudge_interval_turns == 3
     assert cfg_default.memory.learning_nudge_min_tool_calls == 5
 
-    cfg_off = HermesConfig(memory={"learning_nudge_enabled": False})  # type: ignore[arg-type]
+    cfg_off = LubanConfig(memory={"learning_nudge_enabled": False})  # type: ignore[arg-type]
     assert cfg_off.memory.learning_nudge_enabled is False
+
+
+def test_loop_guard_config_defaults_and_circuit_breaker() -> None:
+    from luban.config import LoopConfig, LubanConfig
+    from luban.middleware import LoopCircuitBreakerError, LoopGuardMiddleware
+
+    cfg = LubanConfig()
+    assert isinstance(cfg.loop, LoopConfig)
+    assert cfg.loop.max_iterations == 50
+    assert cfg.loop.max_turn_seconds == 1800
+    assert cfg.loop.max_consecutive_tool_failures == 3
+
+    mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=True)
+    req = _make_tool_call_request("execute", {"command": "false"}, call_id="c1")
+    err_msg = ToolMessage(content="Error: exit code 1", tool_call_id="c1", status="error")
+
+    # Failure 1 passes through
+    res1 = mw.wrap_tool_call(req, lambda _r: err_msg)
+    assert res1 is err_msg
+
+    # Failure 2 on same tool trips circuit breaker
+    with pytest.raises(LoopCircuitBreakerError) as exc_info:
+        mw.wrap_tool_call(req, lambda _r: err_msg)
+    assert exc_info.value.tool_name == "execute"
+    assert exc_info.value.failure_count == 2
+
+    # Subagent mode (raise_on_trip=False) returns structured ToolMessage instead of raising
+    sub_mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=False)
+    sub_mw.wrap_tool_call(req, lambda _r: err_msg)
+    tripped_msg = sub_mw.wrap_tool_call(req, lambda _r: err_msg)
+    assert isinstance(tripped_msg, ToolMessage)
+    assert "circuit breaker" in str(tripped_msg.content).lower()
+
+
+def test_loop_guard_middleware_resets_prefixes_exceptions_and_async() -> None:
+    from luban.middleware import LoopCircuitBreakerError, LoopGuardMiddleware, LoopGuardState
+
+    priv = private_state_field_names(LoopGuardState)
+    assert {"loop_consecutive_failures", "loop_last_failed_tool"}.issubset(priv)
+
+    mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=True)
+    req_exec = _make_tool_call_request("execute", {"command": "false"}, call_id="c1")
+    req_read = _make_tool_call_request("read_file", {"path": "x"}, call_id="c2")
+
+    # Text prefix failure ("Command blocked", "Exit code: 1") even with status="success"
+    blocked_msg = ToolMessage(content="Command blocked by policy", tool_call_id="c1")
+    assert mw.wrap_tool_call(req_exec, lambda _r: blocked_msg) is blocked_msg
+
+    # Success on another tool resets the counter
+    ok_read = ToolMessage(content="file content", tool_call_id="c2")
+    assert mw.wrap_tool_call(req_read, lambda _r: ok_read) is ok_read
+
+    # "Exit code: 0" is NOT treated as failure; "Exit code: 2" IS
+    exit_zero = ToolMessage(content="Exit code: 0", tool_call_id="c1")
+    assert mw.wrap_tool_call(req_exec, lambda _r: exit_zero) is exit_zero
+    exit_two = ToolMessage(content="Exit code: 2\nfailed", tool_call_id="c1")
+    assert mw.wrap_tool_call(req_exec, lambda _r: exit_two) is exit_two
+
+    # Different tool failing switches tracked tool rather than tripping immediately
+    err_read = ToolMessage(content="Error: file not found", tool_call_id="c2")
+    assert mw.wrap_tool_call(req_read, lambda _r: err_read) is err_read
+
+    # before_agent resets counters and private state
+    upd = mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+    assert upd == {"loop_consecutive_failures": 0, "loop_last_failed_tool": None}
+
+    # Raised exceptions count as failures and trip at threshold
+    def _boom(_r: ToolCallRequest) -> ToolMessage:
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        mw.wrap_tool_call(req_exec, _boom)
+    with pytest.raises(LoopCircuitBreakerError) as exc_info:
+        mw.wrap_tool_call(req_exec, _boom)
+    assert exc_info.value.tool_name == "execute"
+    assert exc_info.value.failure_count == 2
+    assert "boom" in exc_info.value.last_error
+
+    # Async hooks: abefore_agent + awrap_tool_call
+    async def _run() -> None:
+        aupd = await mw.abefore_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+        assert aupd == {"loop_consecutive_failures": 0, "loop_last_failed_tool": None}
+
+        async def _afail(_r: ToolCallRequest) -> ToolMessage:
+            return ToolMessage(content="Error: async fail", tool_call_id="c1", status="error")
+
+        first = await mw.awrap_tool_call(req_exec, _afail)
+        assert isinstance(first, ToolMessage)
+        with pytest.raises(LoopCircuitBreakerError) as aexc:
+            await mw.awrap_tool_call(req_exec, _afail)
+        assert aexc.value.tool_name == "execute"
+        assert aexc.value.failure_count == 2
+
+    asyncio.run(_run())
+
+
+def test_loop_guard_graph_interrupt_passthrough_and_execute_exit_codes() -> None:
+    from langgraph.errors import GraphInterrupt
+    from langgraph.types import Interrupt
+
+    from luban.middleware import LoopCircuitBreakerError, LoopGuardMiddleware
+
+    mw = LoopGuardMiddleware(max_consecutive_failures=2, raise_on_trip=True)
+    req_exec = _make_tool_call_request("execute", {"command": "false"}, call_id="c1")
+
+    # GraphInterrupt (subclass of GraphBubbleUp) must pass through untouched
+    # and must NOT increment the failure counter.
+    def _interrupt(_r: ToolCallRequest) -> ToolMessage:
+        raise GraphInterrupt((Interrupt(value="approve?"),))
+
+    for _ in range(3):
+        with pytest.raises(GraphInterrupt):
+            mw.wrap_tool_call(req_exec, _interrupt)
+
+    async def _run_async_interrupt() -> None:
+        async def _ainterrupt(_r: ToolCallRequest) -> ToolMessage:
+            raise GraphInterrupt((Interrupt(value="approve?"),))
+
+        for _ in range(3):
+            with pytest.raises(GraphInterrupt):
+                await mw.awrap_tool_call(req_exec, _ainterrupt)
+
+    asyncio.run(_run_async_interrupt())
+
+    # DeepAgents execute artifact={"exit_code": 1} must be detected as a failure.
+    mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+    artifact_ok = ToolMessage(
+        content="ok",
+        tool_call_id="c1",
+        artifact={"exit_code": 0},
+    )
+    assert mw.wrap_tool_call(req_exec, lambda _r: artifact_ok) is artifact_ok
+
+    artifact_fail = ToolMessage(
+        content="pytest failed",
+        tool_call_id="c1",
+        artifact={"exit_code": 1},
+    )
+    assert mw.wrap_tool_call(req_exec, lambda _r: artifact_fail) is artifact_fail
+    with pytest.raises(LoopCircuitBreakerError) as exc_info:
+        mw.wrap_tool_call(req_exec, lambda _r: artifact_fail)
+    assert exc_info.value.tool_name == "execute"
+    assert exc_info.value.failure_count == 2
+
+    # "[Command failed with exit code N]" text pattern must also be detected.
+    mw.before_agent({"messages": []}, runtime=None)  # type: ignore[arg-type]
+    bracket_fail = ToolMessage(
+        content="stderr output\n[Command failed with exit code 2]",
+        tool_call_id="c1",
+    )
+    assert mw.wrap_tool_call(req_exec, lambda _r: bracket_fail) is bracket_fail
+    with pytest.raises(LoopCircuitBreakerError) as exc_info2:
+        mw.wrap_tool_call(req_exec, lambda _r: bracket_fail)
+    assert exc_info2.value.failure_count == 2

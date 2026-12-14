@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 import pytest
 from langchain_core.tools import BaseTool, tool
+from pydantic import ValidationError
 
-from luban.config import HermesConfig, MCPServerConfig
+from luban.config import LubanConfig, MCPServerConfig
 from luban.memory import CuratedMemoryStore
 from luban.skills import SkillManager
 from luban.storage import SessionArchive
@@ -30,7 +32,7 @@ from luban.tools import (
 
 def _make_tool_context(
     tmp_path: Path,
-    cfg: HermesConfig,
+    cfg: LubanConfig,
     *,
     current_thread_id: str | None = None,
 ) -> ToolContext:
@@ -54,9 +56,9 @@ def _make_tool_context(
 
 
 def test_toolset_registry_and_check_fn(tmp_path: Path) -> None:
-    cfg = HermesConfig()
+    cfg = LubanConfig()
     ctx = _make_tool_context(tmp_path, cfg)
-    disabled_cfg = HermesConfig()
+    disabled_cfg = LubanConfig()
     disabled_cfg.memory.enabled = False
     disabled_ctx = _make_tool_context(tmp_path, disabled_cfg)
     try:
@@ -92,7 +94,7 @@ def test_toolset_registry_and_check_fn(tmp_path: Path) -> None:
 
 
 def test_memory_skill_and_search_tools_invoke_cleanly(tmp_path: Path) -> None:
-    ctx = _make_tool_context(tmp_path, HermesConfig(), current_thread_id="thread-current")
+    ctx = _make_tool_context(tmp_path, LubanConfig(), current_thread_id="thread-current")
     try:
         mem_tool = create_memory_tool(ctx.memory_store)
         out = json.loads(
@@ -239,14 +241,27 @@ def test_web_fetch_rejects_private_loopback_urls(monkeypatch: pytest.MonkeyPatch
             self.text = text
             self.headers = headers or {}
             self.url = url
+            self.encoding = "utf-8"
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def iter_bytes(self, chunk_size: int = 16_384) -> Any:
+            data = self.text.encode("utf-8")
+            for i in range(0, len(data), chunk_size):
+                yield data[i : i + chunk_size]
 
     calls: list[str] = []
 
-    def _fake_redirect_get(url: str, **kwargs: Any) -> _FakeResponse:
+    def _fake_redirect_stream(method: str, url: str, **kwargs: Any) -> _FakeResponse:
+        del method, kwargs
         calls.append(url)
         return _FakeResponse(302, headers={"location": "http://127.0.0.1:9000/internal"}, url=url)
 
-    monkeypatch.setattr(httpx, "get", _fake_redirect_get)
+    monkeypatch.setattr(httpx, "stream", _fake_redirect_stream)
     redir_out = json.loads(tool.invoke({"url": "https://public.example.com/start"}))
     assert redir_out["success"] is False and "blocked" in redir_out["error"].lower()
     assert calls == ["https://public.example.com/start"]
@@ -254,8 +269,8 @@ def test_web_fetch_rejects_private_loopback_urls(monkeypatch: pytest.MonkeyPatch
     # Successful public fetch
     monkeypatch.setattr(
         httpx,
-        "get",
-        lambda url, **kwargs: _FakeResponse(
+        "stream",
+        lambda method, url, **kwargs: _FakeResponse(
             200,
             text="Hello public world",
             headers={"content-type": "text/plain"},
@@ -325,3 +340,122 @@ def test_mcp_loader_empty_and_configured_servers(monkeypatch: pytest.MonkeyPatch
         assert conns["remote"]["url"] == "https://mcp.example.com/mcp"
 
     asyncio.run(_run())
+
+
+def test_git_inspect_tool_readonly_and_non_git_dir(tmp_path: Path) -> None:
+    from luban.tools.git_readonly_tool import create_git_inspect_tool
+
+    # Non-git directory returns graceful notice without raising
+    non_git = tmp_path / "plain"
+    non_git.mkdir()
+    plain_tool = create_git_inspect_tool(non_git)
+    assert plain_tool.name == "git_inspect"
+    notice = plain_tool.invoke({"action": "status"})
+    assert isinstance(notice, str)
+    assert "git" in notice.lower()
+
+    # Invalid action is rejected
+    with pytest.raises(ValidationError):
+        plain_tool.invoke({"action": "push"})
+
+    # Initialized git repository returns status, diff, staged_diff, and log cleanly
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test User"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    (repo / "app.py").write_text("print('v1')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "initial commit"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+    # Create both an unstaged change and a staged change
+    (repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    (repo / "staged.py").write_text("x = 42\n", encoding="utf-8")
+    subprocess.run(["git", "add", "staged.py"], cwd=repo, check=True, capture_output=True)
+
+    git_tool = create_git_inspect_tool(repo)
+    status_out = git_tool.invoke({"action": "status"})
+    assert "app.py" in status_out
+    assert "staged.py" in status_out
+
+    diff_out = git_tool.invoke({"action": "diff"})
+    assert "v2" in diff_out
+
+    staged_out = git_tool.invoke({"action": "staged_diff"})
+    assert "x = 42" in staged_out
+
+    log_out = git_tool.invoke({"action": "log"})
+    assert "initial commit" in log_out
+
+
+def test_reviewer_subagent_readonly_and_subagent_loop_guard(tmp_path: Path) -> None:
+    from deepagents.backends import FilesystemBackend
+
+    from luban.agent.subagents import build_default_subagents, build_general_purpose_subagent
+    from luban.middleware import LoopGuardMiddleware
+    from luban.security import ApprovalPolicy
+    from tests.conftest import ScriptedFakeChatModel
+
+    cfg = LubanConfig()
+    ctx = _make_tool_context(tmp_path, cfg)
+    fake_llm = ScriptedFakeChatModel(responses=[])
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    try:
+        subs = build_default_subagents(
+            ctx,
+            model=fake_llm,
+            backend=backend,
+            workspace_dir=tmp_path,
+            enable_fork_worker=True,
+            max_consecutive_tool_failures=4,
+        )
+        by_name = {s["name"]: s for s in subs}
+        assert "reviewer" in by_name
+        reviewer = by_name["reviewer"]
+        assert reviewer["mode"] == "isolated"
+        assert [t.name for t in reviewer["tools"]] == ["git_inspect"]  # type: ignore[union-attr]
+        assert len(reviewer["middleware"]) == 2
+        fs_mw = reviewer["middleware"][0]
+        assert fs_mw.name == "FilesystemMiddleware"
+        assert isinstance(reviewer["middleware"][1], LoopGuardMiddleware)
+        assert {t.name for t in fs_mw.tools} == {"ls", "read_file", "glob", "grep"}  # type: ignore[attr-defined]
+        assert "PASS" in reviewer["system_prompt"]
+        assert "REVISE" in reviewer["system_prompt"]
+        assert "UNCERTAIN" in reviewer["system_prompt"]
+
+        worker = by_name["worker"]
+        worker_guards = [
+            m for m in worker.get("middleware", []) if isinstance(m, LoopGuardMiddleware)
+        ]
+        assert len(worker_guards) == 1
+        assert worker_guards[0]._raise_on_trip is False
+        assert worker_guards[0]._max_consecutive_failures == 4
+
+        gp = build_general_purpose_subagent(
+            model=fake_llm,
+            backend=backend,
+            skill_sources=[],
+            approval_policy=ApprovalPolicy(cfg.security),
+            max_consecutive_tool_failures=5,
+        )
+        gp_guards = [m for m in gp.get("middleware", []) if isinstance(m, LoopGuardMiddleware)]
+        assert len(gp_guards) == 1
+        assert gp_guards[0]._raise_on_trip is False
+        assert gp_guards[0]._max_consecutive_failures == 5
+    finally:
+        ctx.session_archive.close()
