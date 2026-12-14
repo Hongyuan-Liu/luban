@@ -125,7 +125,10 @@ def skills_install(
     except (ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    click.echo(f"技能包：{report.pack_name}（卸载整包：luban skills remove {report.pack_name}）")
+    if any(pack["name"] == report.pack_name for pack in list_installed_packs(paths.skills_dir)):
+        click.echo(
+            f"技能包：{report.pack_name}（卸载整包：luban skills remove {report.pack_name}）"
+        )
     if report.installed:
         click.echo(f"已安装 ({len(report.installed)}): {', '.join(report.installed)}")
     if report.updated:

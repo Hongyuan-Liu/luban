@@ -20,7 +20,7 @@
 
 第二，**技能多了怎么办？** 装了五十个技能，总不能把五十篇说明全发给模型。
 
-第三，**怎么马上用上？** 刚教会它一个技能，现在就想用，难道要重开一个会话？这里又撞上了第 5 章的老问题：不能动系统提示词。
+第三，**怎么马上用上？** 刚装好一个技能，现在就想用，难道要重开一个会话？这里又撞上了第 5 章的老问题：不能动系统提示词。
 
 第四，**有些本事不是靠说明就能学会的，怎么办？** 比如查询公司的数据库，光有说明没有用，得真的有一个能查的工具。
 
@@ -49,7 +49,9 @@ flowchart LR
 release-checklist/
 ├── SKILL.md        开头是名字和简介，后面是正文
 ├── scripts/        附录：脚本
-└── references/     附录：参考资料
+├── references/     附录：参考资料
+├── templates/      附录：模板
+└── assets/         附录：其他素材
 ```
 
 都是普通的文本文件，人能写，模型能读，还能放进代码仓库里分享给同事。
@@ -58,13 +60,13 @@ DeepAgents 已经自带了这套机制。所以我们真正要动脑筋的，是
 
 ## 四、刚教会的，怎么马上用
 
-设想这样一个场景。你对 Luban 说：把刚才的发布流程整理成一个技能。它写好了，存到了磁盘上。你接着说：那就用它发布一次吧。
+设想这样一个场景。你和 Luban 正聊着，忽然想起同事写过一个发布流程的技能，于是开了另一个窗口，用一条命令把它装了进来。回到刚才的会话，你说：就用那个技能，发布一次吧。
 
-它一脸茫然。因为目录在会话开始的时候就冻结了，里面没有这个新技能。
+它一脸茫然。因为技能的目录在会话开始的时候就冻结了，里面没有这个新技能。
 
 更新目录不就行了？不行。目录在系统提示词里，一改，缓存就全没了。第 5 章花了那么大的力气保住的东西，不能就这么丢了。
 
-那怎么办？回想一下第 5 章的那句话：**对话管当下。**
+那怎么办？回想一下第 5 章的那句话：对话管当下。
 
 新技能现在就要用，那就不要动目录，而是把它的正文，当作一条消息，直接放进对话里。消息加在最末尾，前面的内容都没变，缓存完好无损。等到下一个新会话，目录自然会重新生成，到时候它就名正言顺地出现在里面了。
 
@@ -151,6 +153,9 @@ classDiagram
         -_prepare_pin_targets(names, metadata)
         -_resolve_pin_responses(...)
     }
+    class install_skills_from_source {
+        函数
+    }
     class SkillInstallReport {
         +installed
         +updated
@@ -159,10 +164,11 @@ classDiagram
     }
     SkillManager ..> SkillResult
     SkillsMiddleware <|-- LubanSkillsMiddleware
-    SkillInstallReport ..> SkillManager : 安装时调用
+    install_skills_from_source ..> SkillManager : 调用它来新建
+    install_skills_from_source ..> SkillInstallReport : 返回
 ```
 
-请留意结果类，`SkillResult`，和第 5 章的记忆结果类，长得几乎一样。这不是巧合。凡是**要给模型看结果的操作**，Luban 都是同一种设计：不抛异常，返回一个结果，里面写明成没成、为什么。学会一个，其他的都认得。
+请留意结果类，`SkillResult`，和第 5 章的记忆结果类，长得几乎一样。这不是巧合。凡是要给模型看结果的操作，Luban 都是同一种设计：不抛异常，返回一个结果，里面写明成没成、为什么。学会一个，其他的都认得。
 
 ### 类一：SkillManager 的实现要求
 
@@ -173,44 +179,13 @@ classDiagram
 5. 写入前要扫描，写入要原子。
 6. 写失败了，`create` 要清理干净，`edit` 要恢复原样。
 
-这六条合起来，`create` 就是这样一条流水线：
-
-```python
-# luban/skills/manager.py，SkillManager.create（节选）
-skill_dir, dir_err = self._resolve_skill_dir(name)            # ①
-if dir_err is not None or skill_dir is None:
-    return self._fail(name, dir_err or "Invalid skill directory.")
-if skill_dir.exists():                                        # ②
-    return self._fail(name, f"Skill {name!r} already exists; ...", path=skill_dir)
-_, fm_err = _validate_frontmatter(name, content)              # ③
-if fm_err is not None:
-    return self._fail(name, fm_err)
-if (threat := self._scan_if_guarded(content)) is not None:    # ⑤
-    return self._fail(name, f"Skill {name!r} blocked by security guard: {threat}")
-try:
-    _write_atomic(skill_dir / "SKILL.md", content)
-except OSError as exc:
-    shutil.rmtree(skill_dir, ignore_errors=True)              # ⑥
-    return self._fail(name, f"Failed to create skill {name!r}: {exc}")
-```
-
-你会发现，真正干活的只有一行，就是写文件。其余的全是检查。**检查都放在前面，越便宜的越靠前**：先看名字，再看有没有，再看格式，最后才扫描全文。前面不通过，后面就不用做了。
-
 ### 类二：LubanSkillsMiddleware 的实现要求
 
 1. 名字必须和框架自带的一样，才能替换它。
 2. 冻结目录的逻辑，全部交给父类，自己只做一件事：去掉被禁用的。
 3. 点名，能找到目录里的，也能找到刚建的。
 4. 点名只生效一次，用完清空。
-5. 整个过程，**不得改动系统提示词和已冻结的目录**。
-
-第二条体现了继承的一个原则：父类已经做对的，就不要再写一遍：
-
-```python
-# luban/middleware/skills.py，before_agent（节选）
-result = super().before_agent(state, runtime, config or {})
-return self._filter_disabled(result)
-```
+5. 整个过程，不得改动系统提示词和已冻结的目录。
 
 ### 函数：open_mcp_tools
 
@@ -232,7 +207,7 @@ async def open_mcp_tools(config: LubanConfig, *, loader_cls=MCPLoader) -> AsyncI
 
 技能管理器的接口，和第 5 章的记忆存储很像：新建、修改、局部替换、删除，失败了不抛异常，返回一个结果。这里就不重复了。
 
-我们来看不一样的地方。记忆只有两个固定的文件，而技能是**由模型来决定文件名和内容**的。这就多了两层风险。
+我们来看不一样的地方。记忆只有两个固定的文件，而技能是由模型来决定文件名和内容的。这就多了两层风险。
 
 第一层，在名字上。如果模型把技能的名字起成“两个点，斜杠，某某”，就可能跳出技能目录，写到别的地方去。所以名字要有严格的规定：
 
@@ -254,13 +229,36 @@ if resolved == skills_root or not resolved.is_relative_to(skills_root):
 
 第二层风险，在内容上。技能的正文会直接指挥模型做事，万一混进了恶意的指令呢？所以写入之前，同样要过一遍威胁扫描器，也就是第 5 章的那一个。
 
+把这些检查连起来，新建一个技能，`create` 就是这样一条流水线：
+
+```python
+# luban/skills/manager.py，SkillManager.create（节选）
+skill_dir, dir_err = self._resolve_skill_dir(name)            # ①
+if dir_err is not None or skill_dir is None:
+    return self._fail(name, dir_err or "Invalid skill directory.")
+if skill_dir.exists():                                        # ②
+    return self._fail(name, f"Skill {name!r} already exists; ...", path=skill_dir)
+_, fm_err = _validate_frontmatter(name, content)              # ③
+if fm_err is not None:
+    return self._fail(name, fm_err)
+if (threat := self._scan_if_guarded(content)) is not None:    # ⑤
+    return self._fail(name, f"Skill {name!r} blocked by security guard: {threat}")
+try:
+    _write_atomic(skill_dir / "SKILL.md", content)
+except OSError as exc:
+    shutil.rmtree(skill_dir, ignore_errors=True)              # ⑥
+    return self._fail(name, f"Failed to create skill {name!r}: {exc}")
+```
+
+你会发现，真正干活的只有一行，就是写文件。其余的全是检查。检查都放在前面，越便宜的越靠前：先看名字，再看有没有，再看格式，最后才扫描全文。前面不通过，后面就不用做了。
+
 ### 改一个技能，怎么才不会改坏
 
 新建之外，更常用的是修改。流程变了，技能也得跟着改。这里有两种改法，各有各的用处。
 
 一种是整篇重写。简单，但每次都要模型把全文再写一遍，又慢又费钱，还可能不小心漏掉几句。
 
-另一种是局部替换：告诉它旧的那一句是什么，新的是什么。省事，但有一个危险：**万一旧的那句话，在文中出现了两次呢？** 改第一处？全都改？都可能是错的。
+另一种是局部替换：告诉它旧的那一句是什么，新的是什么。省事，但有一个危险：万一旧的那句话，在文中出现了两次呢？改第一处？全都改？都可能是错的。
 
 Luban 的选择是，不猜。找不到，报错；找到不止一处，也报错，让模型多给一点上下文：
 
@@ -273,9 +271,26 @@ if occurrences > 1:
     return self._fail(name, f"Multiple ({occurrences}) matches for ...", path=target)
 ```
 
-替换完了，还没有结束。如果改的正好是开头的名字和简介，可能会把格式改坏。一旦改坏，下次启动时，这个技能就会从目录里消失，而且没有人知道为什么。所以替换之后，要**重新检查一遍格式**，通不过就不保存。
+替换完了，还没有结束。如果改的正好是开头的名字和简介，可能会把格式改坏。一旦改坏，下次启动时，这个技能就会从目录里消失，而且没有人知道为什么。所以替换之后，要重新检查一遍格式，通不过就不保存。
 
 最后是写盘。写到一半断电了怎么办？文件就只剩半截。所以先写到一个临时文件里，写完整了，再一下子换过去。要么是旧的，要么是新的，不会有半截的。这叫**原子写入**，第 5 章写记忆的时候，用的也是它。
+
+### 附录文件，只许放在四个抽屉里
+
+技能除了正文，还可以带附录：脚本、模板、参考资料、素材。这些文件的路径也是模型给的，比技能的名字更难防，因为它允许有斜杠。
+
+所以限制更严。附录只能放在四个目录里：`scripts`、`templates`、`references`、`assets`，别处一概不许。路径里不许有“两个点”，不许是绝对路径。而且要一级一级地查，路上任何一级是软链接，都不放行：
+
+```python
+# luban/skills/manager.py，_resolve_confined_file（节选）
+cursor = skill_dir
+for part in parts:
+    cursor = cursor / part
+    if cursor.is_symlink():
+        return None, f"Symlink traversal is not allowed: {rel_path!r}."
+```
+
+正文那个文件呢？想用写附录的办法去改它，也不行，会被告知请用修改正文的方法。因为正文要查格式，走这条路就绕过去了。
 
 ### 技能中间件：替换，而不是添加
 
@@ -283,7 +298,7 @@ if occurrences > 1:
 
 已经有一个现成的，只想改一点点，怎么办？再加一个自己的中间件，就会有两个技能中间件同时工作，目录会出现两遍。
 
-Luban 用的办法是：继承它，再取一个**一模一样的名字**：
+第 1 章说过，同名的中间件会被替换。所以 Luban 的办法是：继承它，再取一个一模一样的名字：
 
 ```python
 # luban/middleware/skills.py，LubanSkillsMiddleware（简化）
@@ -293,9 +308,15 @@ class LubanSkillsMiddleware(SkillsMiddleware):
         return "SkillsMiddleware"
 ```
 
-DeepAgents 装配的时候，如果发现你传进来的中间件，和它自带的重名，就会用你的**替换**掉它的。
+这样既留住了父类的全部本事，又能改掉想改的那一点，框架的代码一行都不用动。
 
-这是 Luban 改造框架的主要手段。不光是技能，文件系统、上下文压缩、子代理，用的都是这一招。好处是不用改动框架的代码；坏处是很隐蔽，**如果哪天有人觉得这个名字不好看，顺手改了，自带的那个就会悄悄地回来**，而且不报任何错。
+冻结目录的时候也一样，父类已经做对的，就不再写一遍，只在最后去掉被禁用的：
+
+```python
+# luban/middleware/skills.py，before_agent（节选）
+result = super().before_agent(state, runtime, config or {})
+return self._filter_disabled(result)
+```
 
 ### 点名注入：先查目录，再去磁盘找
 
@@ -317,15 +338,19 @@ else:
         download_paths.append(skill_md)
 ```
 
-请看那个倒序。技能可能来自好几个地方：Luban 自带的、你额外配置的、你自己建的。它们按优先级从低到高排着队，所以倒过来找，就是先找你自己建的。万一重名，**以你的为准。** 这样，你觉得自带的某个技能不合用，建一个同名的，就能盖过它。
+请看那个倒序。技能可能来自好几个地方：Luban 自带的、你额外配置的、你自己建的。它们按优先级从低到高排着队，所以倒过来找，就是先找你自己建的。万一重名，以你的为准。这样，你觉得自带的某个技能不合用，建一个同名的，就能盖过它。
 
 找到之后，做成一条消息插进对话，再把点名清空，免得下一轮又插一遍。从头到尾，目录和系统提示词都没有动过。
 
-### 点名的时候，顺手做的三件事
+### 点名的时候，顺手做的几件事
 
-点名的代码里，还藏着三个小小的考虑。
+点名的代码里，还藏着几个小小的考虑。
 
-**第一，再查一遍名字。** 名字是用户输入的，要拿它去拼路径。万一有人输入“两个点，斜杠”呢？所以哪怕前面创建的时候查过，这里也要再查一遍。因为这条路上来的名字，**没有经过创建那一关**。
+最简单的一个：被禁用的技能，点名也不给。既然关了，就要关得彻底，不能从旁边的门再进来。
+
+另外还有三个。
+
+**第一，再查一遍名字。** 名字是用户输入的，要拿它去拼路径。万一有人输入“两个点，斜杠”呢？所以哪怕前面创建的时候查过，这里也要再查一遍。因为这条路上来的名字，没有经过创建那一关。
 
 **第二，一次全取回来。** 一个新技能，要到三个目录里去找；点名两个，就是六个位置。一个个去读，就要读六次。所以先把所有可能的位置列出来，一次读完，再来挑。
 
@@ -348,11 +373,11 @@ for skill_dir, skill_md in missing_candidates.get(name, ()):
 
 技能就是一个文件夹，那么把别人的拿来用，不就是复制一下吗？
 
-真要做，得先想明白一件事：**它是陌生人写的。** 技能的正文会直接指挥模型做事，相当于让一个陌生人给你的助手下命令。所以安装的时候，要层层设防。
+真要做，得先想明白一件事：它是陌生人写的。技能的正文会直接指挥模型做事，相当于让一个陌生人给你的助手下命令。所以安装的时候，要层层设防。
 
-来看流程。给它一个地址，可能是本地目录，也可能是网上的代码仓库。如果是网上的，先下载到一个**临时目录**，而不是直接下载到技能目录里。然后在里面找，哪些文件夹里有说明文件，那就是技能。
+来看流程。给它一个地址，可能是本地目录，也可能是网上的代码仓库。如果是网上的，先下载到一个临时目录，而不是直接下载到技能目录里。然后在里面找，哪些文件夹里有说明文件，那就是技能。
 
-接着，一个一个地装。请注意，它并不是自己去复制文件，而是**调用技能管理器来新建**：
+接着，一个一个地装。请注意，它并不是自己去复制文件，而是调用技能管理器来新建：
 
 ```python
 # luban/skills/installer.py，_install_from_directory（节选）
@@ -367,36 +392,15 @@ if not res.success:
     continue
 ```
 
-这一步很妙。前面给技能管理器做的所有检查，名字、格式、威胁扫描，安装的时候**全都自动生效了**，一行都不用重写。这就是当初把它独立出来的回报。
+这一步很妙。前面给技能管理器做的所有检查，名字、格式、威胁扫描，安装的时候全都自动生效了，一行都不用重写。这就是当初把它独立出来的回报。威胁扫描默认是开的，除非你在安装时明确说信任它，加上 `--no-guard`。
 
 再看这几行的取舍。已经有同名的，默认跳过，不覆盖，因为那可能是你自己改过的。有一个装失败了，记下来，接着装下一个，不会因为一个坏的，连累一整包。
 
-最后，还会记一本账：这一包里有哪些技能，从哪里来的。以后想整包卸载，照着账本删就行。
-
-### 把配置翻译成连接
-
-前面说外部工具“改配置就行”，那配置是怎么变成连接的？
-
-外部服务有两种。一种装在你自己的电脑上，需要一条启动命令；另一种在网上，需要一个网址。两种要填的东西完全不同。
-
-所以在连接之前，有一步翻译，顺便检查：
-
-```python
-# luban/tools/mcp_loader.py，build_mcp_connections（节选）
-if cfg.transport == "stdio":
-    if not cfg.command:
-        raise ValueError(f"MCP server {name!r} with stdio transport requires 'command'.")
-    ...
-elif cfg.transport in ("streamable_http", "sse"):
-    if not cfg.url:
-        raise ValueError(f"MCP server {name!r} with {cfg.transport} transport requires 'url'.")
-```
-
-本地的没写命令，网上的没写网址，都会当场指出来，而且说清楚是哪一个服务、缺了什么。**报错的时候，把名字带上**，用户才知道该去改哪里。
+最后，还会记一本账：这一包里有哪些技能，从哪里来的。以后想整包卸载，照着账本删就行。记账的时候，只记这次真正装上的，跳过的不记。因为跳过的那个，可能是你自己写的，记进去，卸载时就跟着没了。如果只卸载其中一个，账本里也会跟着划掉它；划到一个不剩，这一包的记录也就没了。
 
 ### MCP：接上外面的工具
 
-最后说说外部工具。技能再厉害，也只是一份说明书，教的是怎么用**现有的**工具。想让它去查数据库、发邮件，就得给它新的工具。
+再来说说外部工具。技能再厉害，也只是一份说明书，教的是怎么用现有的工具。想让它去查数据库、发邮件，就得给它新的工具。
 
 总不能每接一个系统，就写一段代码。MCP 就是为此而生的一个统一标准，你可以把它想象成工具界的 USB 接口：别人按照这个标准做好工具，你只要在配置里写上怎么连接，就能直接用。
 
@@ -414,15 +418,42 @@ yield []
 
 注意这里有两个条件：既要配置了服务，也要打开 MCP 这个工具组。只配了服务却没打开工具组，是不会生效的，这一点很容易让人困惑。
 
+### 把配置翻译成连接
+
+刚才说，只要在配置里写上怎么连接就能用。那配置是怎么变成连接的？
+
+外部服务有两种。一种装在你自己的电脑上，需要一条启动命令；另一种在网上，需要一个网址。两种要填的东西完全不同。
+
+所以在连接之前，有一步翻译，顺便检查：
+
+```python
+# luban/tools/mcp_loader.py，build_mcp_connections（节选）
+if cfg.transport == "stdio":
+    if not cfg.command:
+        raise ValueError(f"MCP server {name!r} with stdio transport requires 'command'.")
+    ...
+elif cfg.transport in ("streamable_http", "sse"):
+    if not cfg.url:
+        raise ValueError(f"MCP server {name!r} with {cfg.transport} transport requires 'url'.")
+```
+
+本地的没写命令，网上的没写网址，都会当场指出来，而且说清楚是哪一个服务、缺了什么。报错的时候，把名字带上，用户才知道该去改哪里。
+
 ## 八、跟着一个新技能走一遍
 
 我们来走一遍。你说：把刚才的发布流程，整理成一个技能。
 
-模型调用技能工具，起名叫发布清单，附上正文。技能管理器检查名字，检查格式，扫描内容，都没问题，写进磁盘。它回复说：已经建好，**这个会话里可以用斜杠点名，下个会话会自动出现在目录里**。
+模型调用技能工具，起名叫 release-checklist，意思是发布清单，再附上正文。技能管理器检查名字，检查格式，扫描内容，都没问题，写进磁盘。它回复说：已经建好，这个会话里可以用斜杠点名，下个会话会自动出现在目录里。
 
-你接着输入：斜杠，发布清单，发布一个新版本。
+你接着输入：`/release-checklist 发布 1.2.0`。
 
 命令解析器认出这是一个技能的名字，把它放进点名名单，再把后半句话当作普通的消息发出去。技能中间件看到点名，目录里没有，就去磁盘上找，找到后把正文插进对话。模型读到了完整的流程，一步步照做。
+
+```text
+luban> /release-checklist 发布 1.2.0
+本轮已 Pin 注入技能 'release-checklist'。
+收到，先跑测试，再改版本号，最后写更新日志。
+```
 
 明天，你开了一个新会话，只说一句：发布新版本。目录里已经有它了，模型看到简介，觉得正合适，自己就去把正文读了出来。
 
@@ -456,7 +487,7 @@ assert "fresh-skill" in str(turn3_sys_prompt)
 
 第二个，**外部工具不经过审批**。第 3 章的审批，只管执行命令这一个工具。如果你接了一个能删数据库的外部工具，它执行之前是不会问你的。
 
-第三个，**工具重名会被悄悄丢掉**。两个外部服务如果提供了同名的工具，后一个会被忽略，没有任何提示。
+第三个，**安装时，附录可能悄悄少几个**。图片这类不是文本的文件，会跳过；被扫描拦下的附录，也不会写入。可报告里什么都不说，照样显示安装成功。脚本的可执行权限也不会保留。
 
 ## 十一、回头看这一章
 

@@ -372,7 +372,8 @@ def _install_from_directory(
         else:
             report.installed.append(name)
 
-    pack_members = sorted(set(report.installed + report.updated + report.skipped))
+    # 跳过的技能可能是用户自己写的，不能记到包名下，否则整包卸载会误删
+    pack_members = sorted(set(report.installed + report.updated))
     if pack_members:
         packs = _read_packs_manifest(target_skills_dir)
         existing_members = set(packs.get(resolved_pack, {}).get("skills", []))

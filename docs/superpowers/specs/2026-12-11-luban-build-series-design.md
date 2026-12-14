@@ -1,6 +1,6 @@
 # 《从需求到产品：Luban 是怎么做出来的》系列设计
 
-> 日期：2026-12-11 ｜ 状态：已确认，样章编写中 ｜ 产出目录：`docs/build-luban/`
+> 日期：2026-12-11 ｜ 状态：已确认，全系列初稿已完成 ｜ 产出目录：`docs/build-luban/`
 
 ## 1. 意图
 
@@ -43,10 +43,12 @@
 | 4 | 关闭后能继续，能撤销、能检索 | 为什么需要两套 SQLite；两者如何保持一致 | `storage/`、`middleware/session_archive.py`、`runtime/_state_ops.py` |
 | 5 | 了解项目，记住偏好 | 注入动态信息与保住 Prompt Cache 的矛盾 | `middleware/context.py`、`middleware/memory.py`、`middleware/learning_nudge.py`、`memory/` |
 | 6 | 能扩展能力 | 技能为何渐进加载；同名中间件替换；MCP 接入 | `middleware/skills.py`、`skills/`、`tools/mcp_loader.py` |
-| 7 | 长任务稳定可控 | 压缩、熔断、超时；中断后如何修补状态 | `middleware/loop_guard.py`、`agent/factory.py`、`runtime/session.py` |
-| 8 | 复杂任务能分工 | 上下文隔离；只读限制；子代理如何继承安全策略 | `agent/subagents.py`、`tools/git_readonly_tool.py` |
-| 9 | 成为可用的产品 | 事件流如何让多个界面共用一个运行时；斜杠命令；热切换 | `runtime/events.py`、`runtime/commands.py`、`cli/`、`web/` |
-| 10 | 继续演进 | 以路线图中的 `web_search` 为例，走完一遍需求到方案；附模块索引与常见改动入口 | `tools/`、`docs/ROADMAP.md` |
+| 7 | 长任务停得住 | 熔断、超时、取消；中断后如何修补状态 | `middleware/loop_guard.py`、`runtime/session.py` |
+| 8 | 长对话装得下 | 压缩的时机与切口；“存着的”与“看到的”分开；自动与手动两条路 | `agent/factory.py`、`runtime/_state_ops.py` |
+| 9 | 复杂任务能分工 | 上下文隔离；只读限制；子代理如何继承安全策略 | `agent/subagents.py`、`tools/git_readonly_tool.py` |
+| 10 | 成为可用的产品 | 事件流如何让多个界面共用一个运行时；斜杠命令；热切换 | `runtime/events.py`、`runtime/commands.py`、`cli/`、`web/` |
+| 11 | 能自己扩展 | 七个中间件总览；顺序为何重要；从零写一个中间件 | `middleware/`、`agent/factory.py` |
+| 12 | 继续演进 | 以路线图中的 `web_search` 为例，走完一遍需求到方案；附模块索引与常见改动入口 | `tools/`、`docs/ROADMAP.md` |
 
 ## 5. 单章结构
 
@@ -83,6 +85,8 @@
 
 ## 补充要求（用户反馈后追加）
 
-- 系列开头有一章开场白（`docs/build-luban/README.md`）：要做什么、背景、目标、接下来怎么做。
-- 每章在「划分模块」和「逐个模块，从设计到实现」之间，必须有一节「详细设计：要写哪些类和函数」：验收标准 → 负责的类/函数 → 输入输出；类图；每个核心类/函数的签名和带编号的实现要求；代码用 ①②③ 标出它兑现了哪条要求。
+- 不单设 README 或“开场白”：触发点（手搓一个自己的 Agent）、鲁班的由来、目标、选型（LangChain 生态）和路线都写在第 0 章里，正文不提“开场白”三个字。
+- 每章在「划分模块」和「逐个模块，从设计到实现」之间，必须有一节「详细设计：要写哪些类和函数」：验收标准 → 负责的类/函数 → 输入输出；类图；每个核心类/函数的签名和带编号的实现要求。这一节只放签名，不放实现；实现放在后面的小节里，用 ①②③ 标出它兑现了哪条要求。
+- 第 1～9 章在「跟着走一遍」里放一段终端演示：程序真跑，模型用剧本代替。
+- 「它还不完美」每章最多三条，其余汇总到第 12 章。
 - 实现部分从最容易想到的写法讲起，说明它在哪里出错，再推到现在的实现。
